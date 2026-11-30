@@ -708,6 +708,27 @@ proc localTags(dir: string): OrderedTable[Version, string] =
   except CatchableError:
     initOrderedTable[Version, string]()
 
+proc downloadSource(pkgDir, cloneDir: string, options: Options): string =
+  ## The URL the download in `pkgDir` came from: the one its `nimblemeta.json`
+  ## records or, failing that, the `origin` of the clone in `cloneDir`. Empty
+  ## when neither says.
+  try:
+    result = loadMetaData(pkgDir, raiseIfNotFound = false, options).url
+  except CatchableError:
+    discard
+  if result.len == 0 and dirExists(cloneDir / ".git"):
+    let (output, exitCode) = doCmdEx(
+      &"git -C {cloneDir.quoteShell} config --get remote.origin.url")
+    if exitCode == QuitSuccess:
+      result = output.strip
+
+proc isDownloadOf*(pkgDir, cloneDir, url: string, options: Options): bool =
+  ## Whether the download in `pkgDir`, cloned into `cloneDir`, came from `url`.
+  ## A cache directory's name keeps only the letters and digits of its URL, so
+  ## different repositories can be given the same one (`a-b/c` and `ab/c`).
+  let source = downloadSource(pkgDir, cloneDir, options)
+  source.len > 0 and source.sameRepoUrl(url)
+
 proc cachedClonesOf(url: string, options: Options): seq[string] =
   ## Every clone of `url` the package cache already holds: the one version
   ## discovery fetches all the tags into, plus one per version installed so far.
@@ -721,7 +742,7 @@ proc cachedClonesOf(url: string, options: Options): seq[string] =
       continue
     let dirName = path.splitPath.tail
     if (dirName == name or dirName.startsWith(name & "_")) and
-       dirExists(path / ".git"):
+       dirExists(path / ".git") and isDownloadOf(path, path, url, options):
       result.add path
 
 proc localSourceRepo*(url: string, verRange: VersionRange, options: Options,
@@ -1071,12 +1092,20 @@ proc isCacheVersionValid*(dir: string, verRange: VersionRange, options: Options)
     discard
   return true
 
-proc isCacheValid(pkgDir, downloadDir, downloadPath: string,
+proc isCacheValid(pkgDir, downloadDir, downloadPath, sourceUrl: string,
                    verRange: VersionRange, options: Options): bool =
   ## Checks if a cached package directory can be reused.
-  ## When the cached version doesn't match the requested range,
-  ## deletes the stale cache directory and returns false.
+  ## When the cached download didn't come from `sourceUrl`, or its version
+  ## doesn't match the requested range, deletes the stale cache directory and
+  ## returns false. An empty `sourceUrl` skips the source check, for a
+  ## directory the user works in.
   if not pkgDirHasNimble(pkgDir, options):
+    return false
+  if sourceUrl.len > 0 and not isDownloadOf(pkgDir, downloadDir, sourceUrl, options):
+    display("Info", "Cached download in " & downloadDir & " isn't from " &
+      sourceUrl & ", re-downloading", priority = HighPriority)
+    removeDir(downloadDir)
+    createDir(downloadDir)
     return false
   if verRange.kind in {verAny, verSpecial} or downloadPath == "":
     return true
@@ -1140,7 +1169,9 @@ proc downloadPkg*(url: string, verRange: VersionRange,
   result.dir = pkgDir
 
   #when using a persistent download dir we can skip the download if it's already done
-  if isCacheValid(result.dir, downloadDir, downloadPath, verRange, options):
+  #(a directory the user works in, with no metadata, is never replaced)
+  let sourceUrl = if writeMetaData: url else: ""
+  if isCacheValid(result.dir, downloadDir, downloadPath, sourceUrl, verRange, options):
     return
 
   # Offline, the clone version discovery keeps for this URL can stand in for the
@@ -1225,7 +1256,9 @@ proc downloadPkgAsync*(url: string, verRange: VersionRange,
   result.dir = pkgDir
 
   #when using a persistent download dir we can skip the download if it's already done
-  if isCacheValid(result.dir, downloadDir, downloadPath, verRange, options):
+  #(a directory the user works in, with no metadata, is never replaced)
+  let sourceUrl = if writeMetaData: url else: ""
+  if isCacheValid(result.dir, downloadDir, downloadPath, sourceUrl, verRange, options):
     return
 
   # Offline, the clone version discovery keeps for this URL can stand in for the
