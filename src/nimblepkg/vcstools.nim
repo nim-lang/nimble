@@ -155,6 +155,14 @@ proc hg(path: Path): string =
   ## Returns string for Mercurial call at specific path `path`.
   &"hg --cwd {path.quoteShell}"
 
+proc quoteName(name: string): string =
+  ## A branch or remote name, quoted for the shell. Remotes name their branches
+  ## (git allows `$(…)` in a name, Mercurial almost anything), and a name that
+  ## starts with `-` would be read as an option, so it is rejected.
+  if name.isOptionLike:
+    raise nimbleError(&"\"{name}\" is not a valid branch or remote name")
+  name.quoteShell
+
 proc dirInNotUnderSourceControlErrorMsg*(dir: Path): string =
   &"The directory \"{dir}\" is not under source control."
 
@@ -529,8 +537,8 @@ proc retrieveRemoteChangeSets*(path: Path, remoteName, branchName: string) =
   ##   - the directory is not under supported VCS type.
 
   discard tryDoVcsCmd(path,
-    gitCmd = &"fetch {remoteName} {branchName}",
-    hgCmd  = &"pull {remoteName} -b {branchName}")
+    gitCmd = &"fetch {remoteName.quoteName} {branchName.quoteName}",
+    hgCmd  = &"pull {remoteName.quoteName} -b {branchName.quoteName}")
 
 proc retrieveRemoteChangeSets*(path: Path, remoteName: string) =
   ## Retrieve remote `remoteName` change sets for the repository at path `path`.
@@ -598,8 +606,8 @@ proc switchBranch*(path: Path, branchName: string) =
   ##   - the directory is not under supported VCS type.
 
   discard tryDoVcsCmd(path,
-    gitCmd = &"checkout {branchName}",
-    hgCmd  = &"update {branchName}")
+    gitCmd = &"checkout {branchName.quoteName}",
+    hgCmd  = &"update {branchName.quoteName}")
 
 proc getCorrespondingRemoteAndBranch*(path: Path):
     tuple[remote, branch: string] =
@@ -664,13 +672,14 @@ proc getLocalBranchesTrackingRemoteBranch*(path: Path, remoteBranch: string):
   ## By given path to a Git repository and a remote tracking branch name
   ## returns a sequence with all local branches which track the remote branch.
   path.assertIsGitRepository
-  let output = tryDoCmdEx(git(path) &
-    &" for-each-ref --format=\"%(if:equals={remoteBranch})%(upstream:short)%" &
-     "(then)%(refname:short)%(end)\" refs/heads").strip
-  if output.len > 0:
-    output.split('\n')
-  else:
-    @[]
+  # Every local branch and its upstream, split by a tab (which a branch name
+  # can't contain), so the remote branch's name never goes into the command.
+  let format = "--format=%(refname:short)%09%(upstream:short)"
+  let output = tryDoCmdEx(&"{git(path)} for-each-ref {format.quoteShell} refs/heads")
+  for line in output.splitLines:
+    let fields = line.split('\t')
+    if fields.len == 2 and fields[1] == remoteBranch:
+      result.add fields[0]
 
 proc getLocalBranchName*(path: Path, remoteBranch: string): string =
   ## By given path to a Git repository and name of a remote branch returns a new
@@ -690,11 +699,13 @@ proc fastForwardMerge*(path: Path, remoteBranch, localBranch: string) =
   ## Tries to fast forward merge a remote branch `remoteBranch` to a local
   ## branch `localBranch` in a Git repository at path `path`.
   path.assertIsGitRepository
-  let currentBranch = path.getCurrentBranch
+  let
+    refspec = &"{remoteBranch.quoteName}:{localBranch.quoteName}"
+    currentBranch = path.getCurrentBranch
   tryDoCmdEx(&"{git(path)} checkout --detach")
-  tryDoCmdEx(&"{git(path)} fetch . {remoteBranch}:{localBranch}")
+  tryDoCmdEx(&"{git(path)} fetch . {refspec}")
   if currentBranch.len > 0:
-    tryDoCmdEx(&"{git(path)} checkout {currentBranch}")
+    tryDoCmdEx(&"{git(path)} checkout {currentBranch.quoteName}")
 
 when isMainModule:
   import unittest, sequtils

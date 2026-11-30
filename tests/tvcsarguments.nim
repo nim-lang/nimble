@@ -4,7 +4,8 @@
 {.used.}
 
 import unittest, os, strformat, chronos
-import nimblepkg/[common, download, options, packageinfotypes, tools, sha1hashes]
+import nimblepkg/[common, download, options, packageinfotypes, tools, sha1hashes,
+                  paths, vcstools]
 
 # URLs and refs come from package lists, lock files and other packages'
 # requirements. Malicious inputs must not run commands or be read as options;
@@ -88,6 +89,69 @@ suite "URLs and refs reach git and hg only as arguments":
       discard gitListNimbleFilesInCommit(gitRepo, "--help")
     expect NimbleError:
       discard waitFor gitListNimbleFilesInCommitAsync(gitRepo, "--help")
+
+  test "a branch name is not run by the shell when syncing":
+    # `nimble sync` switches to the branch that holds the locked revision, and
+    # the remote names its branches: git allows `$`, `(` and `)` in them.
+    let branch = "x$(touch${IFS}ran)"
+    tryDoCmdEx(&"git -C {gitRepo.quoteShell} branch {branch.quoteShell}")
+    let clone = tmpDir / "clone"
+    tryDoCmdEx(&"git clone -q {gitRepo.quoteShell} {clone.quoteShell}")
+    let remoteBranch = "origin/" & branch
+    # A command in the name would run in the current directory.
+    createDir tmpDir / "work"
+    cd tmpDir / "work":
+      check getLocalBranchesTrackingRemoteBranch(clone, remoteBranch).len == 0
+      check not fileExists("ran")
+      fastForwardMerge(clone, remoteBranch, branch)
+      switchBranch(clone, branch)
+      check getCurrentBranch(clone) == branch
+      tryDoCmdEx(&"git -C {clone.quoteShell} branch -u {remoteBranch.quoteShell}")
+      check getLocalBranchesTrackingRemoteBranch(clone, remoteBranch) == @[branch]
+      # A second sync starts on that branch and returns to it.
+      retrieveRemoteChangeSets(clone, "origin", branch)
+      fastForwardMerge(clone, remoteBranch, branch)
+      check getCurrentBranch(clone) == branch
+      check not fileExists("ran")
+
+  test "an option-like branch name is rejected when syncing":
+    let clone = tmpDir / "clone"
+    tryDoCmdEx(&"git clone -q {gitRepo.quoteShell} {clone.quoteShell}")
+    let current = getCurrentBranch(clone)
+    expect NimbleError:
+      switchBranch(clone, "--orphan=evil")
+    expect NimbleError:
+      fastForwardMerge(clone, "origin/" & current, "--orphan=evil")
+    expect NimbleError:
+      retrieveRemoteChangeSets(clone, "origin", "--orphan=evil")
+    check getCurrentBranch(clone) == current
+
+  test "an hg branch name is not run by the shell or read as an option when syncing":
+    if findExe("hg") == "":
+      skip()
+    else:
+      let hgRepo = tmpDir / "hgrepo"
+      tryDoCmdEx(&"hg init {hgRepo.quoteShell}")
+      writeFile(hgRepo / "a", "")
+      tryDoCmdEx(&"hg --cwd {hgRepo.quoteShell} commit -q -A -u t -m one")
+      # Mercurial keeps the branch name in each commit, so its author picks it.
+      let branch = "x$(touch${IFS}ran)"
+      tryDoCmdEx(&"hg --cwd {hgRepo.quoteShell} branch -q {branch.quoteShell}")
+      tryDoCmdEx(&"hg --cwd {hgRepo.quoteShell} commit -q -u t -m two")
+      let clone = tmpDir / "hgclone"
+      tryDoCmdEx(&"hg clone -q -r default {hgRepo.quoteShell} {clone.quoteShell}")
+      createDir tmpDir / "work"
+      cd tmpDir / "work":
+        retrieveRemoteChangeSets(clone, "default", branch)
+        switchBranch(clone, branch)
+        check getCurrentBranch(clone) == branch
+        check not fileExists("ran")
+      let option = &"--config=hooks.preupdate=echo injected > {marker.quoteShell}"
+      expect NimbleError:
+        switchBranch(clone, option)
+      expect NimbleError:
+        retrieveRemoteChangeSets(clone, "default", option)
+      check not fileExists(marker)
 
   test "Git repositories with spaces still support tags, cloning and checkout":
     tryDoCmdEx(&"git -C {gitRepo.quoteShell} tag v1.0.0")
