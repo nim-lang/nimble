@@ -15,6 +15,19 @@ proc modifyUrl*(url: string, usingHttps: bool): string =
   if result.contains("github.com") and result.endswith("/"):
     result = result[0 .. ^2]
 
+proc sameRepoUrl*(a, b: string): bool =
+  ## Whether `a` and `b` name the same repository, whatever their scheme
+  ## (`modifyUrl` turns `git://` into `https://`), case, trailing slash or
+  ## `.git` suffix.
+  proc key(url: string): string =
+    result = url.strip.toLowerAscii
+    let schemeEnd = result.find("://")
+    if schemeEnd >= 0:
+      result = result[schemeEnd + 3 .. ^1]
+    result.removeSuffix('/')
+    result.removeSuffix(".git")
+  key(a) == key(b)
+
 proc isFileURL*(name: string): bool =
   name.startsWith("file://")
 

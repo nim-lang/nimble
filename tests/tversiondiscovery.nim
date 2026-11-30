@@ -3,7 +3,7 @@ import unittest, os
 import testscommon
 import std/[tables, sequtils, strutils, options, strformat, osproc, tempfiles, algorithm]
 import chronos
-import nimblepkg/[version, nimblesolver, options, config, download, packageinfotypes, versiondiscovery]
+import nimblepkg/[version, nimblesolver, options, config, download, packageinfotypes, versiondiscovery, sha1hashes]
 from nimblepkg/common import cd, NimbleError
 from nimblepkg/packageparser import validateVersion
 
@@ -762,3 +762,43 @@ suite "Reading versions as they are needed":
                         lazyOptions(base / "cache"))
       check listed.read.mapIt($it.version) == @["0.1.0"]
       check not fileExists(evaluated)
+
+suite "Reusing cached downloads":
+  # A cache directory's name keeps only the letters and digits of its URL, so
+  # `a-b/cachedpkg` and `ab/cachedpkg` are given the same one.
+  proc collidingRepos(base: string): tuple[first, second: string] =
+    result = (base / "a-b" / "cachedpkg", base / "ab" / "cachedpkg")
+    makeTaggedRepo(result.first, "cachedpkg", @[("v0.1.0", nimbleContent("0.1.0"))])
+    makeTaggedRepo(result.second, "cachedpkg", @[("v0.2.0", nimbleContent("0.2.0"))])
+
+  proc download(url: string, options: Options): string =
+    let anyVersion = VersionRange(kind: verAny)
+    downloadPkg(url, anyVersion, DownloadMethod.git, "", options,
+      downloadPath = getCacheDownloadDir(url, anyVersion, options),
+      vcsRevision = notSetSha1Hash, nimBin = nimBin).dir
+
+  test "a cached download is reused only for the URL it came from":
+    let base = createTempDir("nimble_cached_source_", "")
+    defer: removeDir(base)
+    let (first, second) = collidingRepos(base)
+    var options = initOptions()
+    options.pkgCachePath = base / "cache"
+    let anyVersion = VersionRange(kind: verAny)
+    check getCacheDownloadDir(first, anyVersion, options) ==
+          getCacheDownloadDir(second, anyVersion, options)
+    for (url, version) in [(first, "0.1.0"), (second, "0.2.0"), (first, "0.1.0")]:
+      checkpoint url
+      check ("version = \"" & version & "\"") in
+            readFile(download(url, options) / "cachedpkg.nimble")
+
+  test "offline, only a clone of the same URL stands in for it":
+    let base = createTempDir("nimble_cached_source_offline_", "")
+    defer: removeDir(base)
+    let (first, second) = collidingRepos(base)
+    var options = initOptions()
+    options.pkgCachePath = base / "cache"
+    discard download(second, options)
+    options.offline = true
+    let range = parseVersionRange(">= 0.1.0")
+    check localSourceRepo(second, range, options, notSetSha1Hash).len > 0
+    check localSourceRepo(first, range, options, notSetSha1Hash) == ""

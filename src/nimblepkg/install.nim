@@ -444,6 +444,10 @@ proc downloadPkgs(entries: var seq[PkgDownloadEntry], options: Options, nimBin: 
       if not isCacheVersionValid(dlInfo.downloadDir, entries[i].pv.ver, options):
         displayWarning(&"Cached version doesn't match expected {entries[i].pv.ver} for {entries[i].name}, re-downloading", HighPriority)
         removeDir(dlInfo.downloadDir)
+      elif not isDownloadOf(dlInfo.downloadDir / dlInfo.subdir, dlInfo.downloadDir,
+                            dlInfo.url, options):
+        displayWarning(&"Cached download of {entries[i].name} isn't from {dlInfo.url}, re-downloading", HighPriority)
+        removeDir(dlInfo.downloadDir)
       else:
         continue
     if dirExists(dlInfo.downloadDir) and not pkgDirHasNimble(dlInfo.downloadDir, options):
