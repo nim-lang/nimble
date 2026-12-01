@@ -337,15 +337,15 @@ proc parseVersionRange*(s: string): VersionRange =
       result = VersionRange(kind: verIntersect)
       result.verILeft = makeRange(newVersion(version), op)
 
-      # Parse everything after &
-      # Recursion <3
-      result.verIRight = parseVersionRange(substr(s, i + 1))
-
       # Disallow more than one verIntersect. It's pointless and could lead to
-      # major unpredictable mistakes.
-      if result.verIRight.kind == verIntersect:
+      # major unpredictable mistakes. Checked before parsing the rest, so a
+      # long chain is not parsed `&` by `&`.
+      if s.find('&', i + 1) >= 0:
         raise parseVersionError(
           "Having more than one `&` in a version range is pointless")
+
+      # Parse everything after &
+      result.verIRight = parseVersionRange(substr(s, i + 1))
       return
     of '0'..'9', '.', '-', '+', 'a'..'z', 'A'..'Z':
       # Digits and '.' form the release; '-'/alphanumerics form a pre-release
