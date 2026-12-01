@@ -1,7 +1,7 @@
 {.used.}
 import unittest
 import testscommon
-import std/[tables, sequtils]
+import std/[tables, sequtils, strutils]
 import nimblepkg/[version, download]
 
 suite "semver version ordering":
@@ -133,6 +133,14 @@ suite "version":
     check versionRange2.kind == verEq
     # An empty version range should give verAny
     doAssert parseVersionRange("").kind == verAny
+
+  test "a version range with more than one `&` is rejected, however long":
+    expect ParseVersionError:
+      discard parseVersionRange(">= 1.0 & < 2.0 & < 3.0")
+    # A long chain fails at the second `&` instead of being parsed `&` by `&`,
+    # which would crash.
+    expect ParseVersionError:
+      discard parseVersionRange("1" & "&1".repeat(100_000))
 
   test "version is within range":
     let version1 = newVersion("0.1.0")
