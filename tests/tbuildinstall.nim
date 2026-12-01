@@ -3,7 +3,7 @@
 
 {.used.}
 
-import unittest, os, strutils
+import unittest, os, osproc, strutils
 import testscommon
 from nimblepkg/common import cd
 
@@ -88,6 +88,22 @@ suite "Build/Install refactor":
       let (binOutput, binExitCode) = execBin("pkgWithSkipDirs")
       check binExitCode == QuitSuccess
       check "Hello from pkgWithSkipDirs!" in binOutput
+
+  test "build and run make a debug build unless asked otherwise, install a release one":
+    # As documented: `build` and `run` pass only the user's flags to Nim, while
+    # `install` builds in release mode.
+    cd "buildInstall/pkgBuildMode":
+      let binary = getCurrentDir() / "pkgBuildMode".addFileExt(ExeExt)
+      defer: removeFile(binary)
+      check execNimbleYes("build").exitCode == QuitSuccess
+      check execCmdEx(binary.quoteShell).output.strip == "debug build"
+      check execNimbleYes("build", "-d:release").exitCode == QuitSuccess
+      check execCmdEx(binary.quoteShell).output.strip == "release build"
+      let (output, exitCode) = execNimbleYes("run")
+      check exitCode == QuitSuccess
+      check "debug build" in output
+      check execNimbleYes("install").exitCode == QuitSuccess
+      check execBin("pkgBuildMode").output.strip == "release build"
 
   test "non-binary packages skip buildtemp":
     cd "buildInstall/pkgNoBinary":

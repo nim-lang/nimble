@@ -245,16 +245,18 @@ proc buildPkg*(nimBin: Option[string], pkgToBuild: PackageInfo, isRootInRootDir:
   # echo "Paths ", paths
   # echo "Requires ", pkgToBuild.requires
   # echo "Package ", pkgToBuild.basicInfo.name
+  # Installing builds in release mode. `build`, `run` and the like pass only the
+  # user's flags, so they make a debug build unless asked otherwise.
   let flags = if options.action.typ in {actionInstall, actionPath, actionUninstall, actionDevelop}:
-                options.action.passNimFlags
+                "-d:release" & options.action.passNimFlags
               elif options.action.typ in { actionRun, actionBuild, actionDoc, actionCompile, actionCustom }:
                 options.getCompilationFlags()
               else:
-                @[]
+                @["-d:release"]
   var pkgToBuild = pkgToBuild
   if isRootInRootDir and pkgToBuild.source == psInstalled:
     pkgToBuild.source = psLocal
-  buildFromDir(pkgToBuild, paths, "-d:release" & flags, options, nimBin)
+  buildFromDir(pkgToBuild, paths, flags, options, nimBin)
   # For globally installed packages, always create symlinks
   # Only skip symlinks if we're building the root package in its own directory
   let shouldCreateSymlinks = not isRootInRootDir or options.action.typ == actionInstall
