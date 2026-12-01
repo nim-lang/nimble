@@ -270,18 +270,18 @@ proc readPackageList(name: string, options: Options, ignorePackageCache = false)
     getGPackageJson()[file] = newJArray()
   return getGPackageJson()[file]
 
-proc getPackage*(pkg: string, options: Options, resPkg: var Package, ignorePackageCache = false): bool {.gcsafe, raises: [CatchableError].}
-proc resolveAlias(pkg: Package, options: Options): Package =
-  result = pkg
-  # Resolve alias.
-  if pkg.alias.len > 0:
-    display("Warning:", "The $1 package has been renamed to $2" %
-            [pkg.name, pkg.alias], Warning, HighPriority)
-    if not getPackage(pkg.alias, options, result):
-      raise nimbleError("Alias for package not found: " &
-                         pkg.alias)
+proc findPackageEntry(pkg: string, options: Options, resPkg: var Package,
+                      ignorePackageCache: bool): bool =
+  ## Finds ``pkg``'s entry in the package lists, without following its alias.
+  for name, list in options.config.packageLists:
+    let packages = waitFor readPackageList(name, options, ignorePackageCache)
+    for p in packages:
+      if normalize(p["name"].str) == normalize(pkg):
+        resPkg = p.fromJson()
+        return true
 
-proc getPackage*(pkg: string, options: Options, resPkg: var Package, ignorePackageCache = false): bool =
+proc getPackage*(pkg: string, options: Options, resPkg: var Package,
+                 ignorePackageCache = false): bool {.gcsafe, raises: [CatchableError].} =
   ## Searches any packages.json files defined in ``options.config.packageLists``
   ## Saves the found package into ``resPkg``.
   ##
@@ -290,13 +290,22 @@ proc getPackage*(pkg: string, options: Options, resPkg: var Package, ignorePacka
   ## successfully filled with good data.
   ##
   ## Aliases are handled and resolved.
-  for name, list in options.config.packageLists:
-    let packages = waitFor readPackageList(name, options, ignorePackageCache)
-    for p in packages:
-      if normalize(p["name"].str) == normalize(pkg):
-        resPkg = p.fromJson()
-        resPkg = resolveAlias(resPkg, options)
-        return true
+  if not findPackageEntry(pkg, options, resPkg, ignorePackageCache):
+    return false
+  # Names already seen: an alias leading back to one of them is a loop.
+  var seen = @[resPkg.name]
+  while resPkg.alias.len > 0:
+    let alias = resPkg.alias
+    display("Warning:", "The $1 package has been renamed to $2" %
+            [resPkg.name, alias], Warning, HighPriority)
+    for name in seen:
+      if cmpIgnoreStyle(name, alias) == 0:
+        raise nimbleError("Alias loop in the package list: " &
+                          (seen & alias).join(" -> "))
+    if not findPackageEntry(alias, options, resPkg, false):
+      raise nimbleError("Alias for package not found: " & alias)
+    seen.add resPkg.name
+  return true
 
 {.warning[ProveInit]: off.}
 proc getPackage*(name: string, options: Options): Package =
@@ -798,3 +807,32 @@ when isMainModule:
     writeList("second", "third")
     waitFor fetchList(list, options)
     check getPackage("third", options, pkg)
+
+  test "aliases are followed, and a loop of them is an error":
+    let dir = getTempDir() / "tpackagelistalias"
+    let source = dir / "packages.json"
+    removeDir(dir)
+    createDir(dir)
+    defer: removeDir(dir)
+    writeFile(source, $ %*[
+      {"name": "real", "url": "https://example.com/real", "method": "git",
+       "tags": [], "description": "", "license": "MIT"},
+      {"name": "old", "alias": "renamed"},
+      {"name": "renamed", "alias": "real"},
+      {"name": "cyca", "alias": "cycb"},
+      {"name": "cycb", "alias": "cyca"}])
+
+    var options = initOptions()
+    let list = PackageList(name: "test", path: source)
+    options.config.packageLists = {"test": list}.toTable
+    options.nimbleDir = dir
+    waitFor fetchList(list, options)
+    var pkg: Package
+    check getPackage("old", options, pkg)
+    check pkg.name == "real"
+    var message = ""
+    try:
+      discard getPackage("cyca", options, pkg)
+    except NimbleError as error:
+      message = error.msg
+    check "cyca -> cycb -> cyca" in message
