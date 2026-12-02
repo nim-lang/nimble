@@ -11,6 +11,19 @@ from nimblepkg/common import cd
 import nimblepkg/[declarativeparser, options, packageinfotypes, packageparser,
   version]
 
+template withEnv(vars: openArray[(string, string)], body: untyped) =
+  ## Runs `body` with the environment variables `vars` set, then puts them back.
+  var previous: seq[(string, string, bool)]
+  for (name, value) in vars:
+    previous.add (name, getEnv(name), existsEnv(name))
+    putEnv(name, value)
+  try:
+    body
+  finally:
+    for (name, value, existed) in previous:
+      if existed: putEnv(name, value)
+      else: delEnv(name)
+
 suite "nimscript":
   test "collects feature blocks as VM metadata and through fallback":
     let testDir = "test_vm_features"
@@ -173,3 +186,34 @@ dev:
     cd "nimscript":
       let (_, exitCode) = execNimble("c", "-d:release", "nimscript.nim")
       check exitCode == QuitSuccess
+
+  test "a config.nims in the temp or home dir doesn't apply to a nimble file's NimScript":
+    # Nim applies the config files of every directory above the script it
+    # runs. None of them belongs to the package.
+    let lab = getTempDir() / "tnimscriptconfig"
+    removeDir(lab)
+    defer: removeDir(lab)
+    for dir in ["tmp", "home"]:
+      createDir(lab / dir)
+      writeFile(lab / dir / "config.nims",
+                "writeFile(" & escape(lab / dir & "_config_ran") & ", \"\")\n")
+    let tmp = lab / "tmp"
+    withEnv({"TMPDIR": tmp, "TMP": tmp, "TEMP": tmp, "HOME": lab / "home"}):
+      cd "nimscript":
+        let (output, exitCode) = execNimble("work")
+        check exitCode == QuitSuccess
+        check output.strip.processOutput()[^1] == "10"
+    check not fileExists(lab / "tmp_config_ran")
+    check not fileExists(lab / "home_config_ran")
+
+  test "a nimble file's NimScript files stay out of the temp dir":
+    # `--debug` keeps the output file, so it is checked too.
+    let tmp = getTempDir() / "tnimscripttemp"
+    removeDir(tmp)
+    createDir(tmp)
+    defer: removeDir(tmp)
+    withEnv({"TMPDIR": tmp, "TMP": tmp, "TEMP": tmp}):
+      cd "nimscript":
+        check execNimble("--debug", "work").exitCode == QuitSuccess
+    let leftOver = toSeq(walkDir(tmp, relative = true)).mapIt(it.path)
+    check leftOver == newSeq[string]()

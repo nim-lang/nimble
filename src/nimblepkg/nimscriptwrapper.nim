@@ -5,9 +5,10 @@
 ## scripting language.
 
 import std/options as stdoptions
+import std/tempfiles
 import hashes, os, strutils, tables, times
 import compat/json
-import common, options, cli, tools
+import common, options, cli
 import compat/osproc
 
 type
@@ -38,14 +39,20 @@ proc writeExecutionOutput(data: string) =
   # Nimble files.
   display("Info", data)
 
-proc getNimblecache(): string =
-  getTempDir() / "nimblecache-" & $getEnv("USER").hash().abs()
+proc getNimblecache(options: Options): string =
+  ## Where the NimScript made from .nimble files is kept: in the global nimble
+  ## dir, like `buildtemp`, so never inside a project.
+  expandTilde(options.config.nimbleDir).absolutePath() / "nimblecache"
 
 proc execNimscript(nimBin: Option[string],
   nimbleFile, nimsFile, actionName: string, options: Options, isHook: bool
 ): tuple[output: string, exitCode: int, stdout: string] =
+  # Next to the .nims file, under a name of its own: nimble processes running
+  # the same script at once must not share it.
+  let (outHandle, outFile) = createTempFile("nimscript_", ".out",
+                                            nimsFile.parentDir)
+  outHandle.close()
   let
-    outFile = getNimbleTempDir() & ".out"
     isCustomTask = isCustomTask(actionName, options)
     compFlags = if isCustomTask: join(options.getCompilationFlags(), " ")
       else: ""
@@ -59,7 +66,9 @@ proc execNimscript(nimBin: Option[string],
   var cmd = (
     "$# e $# $# --colors:on $# $# $# $# $# $# $# $# $#" % [
       nimBin.getNimBin,
-      "--hints:off --verbosity:0",
+      # Nim would also apply the config files of every directory above
+      # `nimsFile`, which have nothing to do with the package.
+      "--hints:off --verbosity:0 --skipParentCfg",
       "--define:nimbleExe=" & getAppFilename().quoteShell,
       "--define:NimbleVersion=" & common.nimbleVersion,
       "--define:NimbleMajor=" & nimbleVersion[0],
@@ -97,7 +106,7 @@ proc getNimsFile(scriptName: string, options: Options): string =
     scriptName = scriptName.absolutePath()
 
     nimbleLastModified = getAppFilename().getLastModificationTime()
-    cacheDir = getNimblecache()
+    cacheDir = getNimblecache(options)
 
     # nimscriptapi.nim caching
     nhash = $($nimbleLastModified).hash().abs()
