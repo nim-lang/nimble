@@ -115,7 +115,10 @@ proc getNimsFile(scriptName: string, options: Options): string =
     # .nims and .ini caching
     shash = $(scriptName & $nimbleLastModified).hash().abs()
     prjCacheDir = cacheDir / scriptName.splitFile().name & "_" & shash
-    nimsFile = prjCacheDir / scriptName.extractFilename().changeFileExt("nims")
+    # Not named after the package: the module `version` (from `version.nimble`)
+    # would make `version = "0.1.0"` ambiguous, and so would `author` and the
+    # other fields. nimscriptapi's `projectName` still gives the package's name.
+    nimsFile = prjCacheDir / "nimblescript.nims"
     iniFile = nimsFile.changeFileExt("ini")
 
   # Create nimscriptapi.nim unique to this version of nimble
@@ -130,7 +133,7 @@ proc getNimsFile(scriptName: string, options: Options): string =
 import system except getCommand, setCommand, switch, `--`, thisDir,
   packageName, version, author, description, license, srcDir, binDir, backend,
   skipDirs, skipFiles, skipExt, installDirs, installFiles, installExt, bin, foreignDeps,
-  requires, requiresData, task, packageName
+  requires, requiresData, task, packageName, projectName
 
 import strutils
 import "$1"
