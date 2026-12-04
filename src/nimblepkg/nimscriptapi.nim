@@ -266,6 +266,13 @@ proc getPkgDir*(): string =
 
 proc thisDir*(): string = getPkgDir()
 
+proc projectName*(): string =
+  ## Returns the name of the .nimble file currently being evaluated, without
+  ## its extension. The NimScript nimble runs has a name of its own.
+  result = projectFile.rsplit(seps={'/', '\\', ':'}, maxsplit=1)[^1]
+  let dot = result.rfind('.')
+  if dot > 0: result.setLen(dot)
+
 proc getPaths*(): seq[string] =
   ## Returns the paths to the dependencies
   # Unset (e.g. in a hook), there are none: `"".split` would give one empty

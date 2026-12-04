@@ -217,3 +217,24 @@ dev:
         check execNimble("--debug", "work").exitCode == QuitSuccess
     let leftOver = toSeq(walkDir(tmp, relative = true)).mapIt(it.path)
     check leftOver == newSeq[string]()
+
+  test "a package named like a .nimble field can be read":
+    # The NimScript made from `version.nimble` used to be the module `version`,
+    # which `version = "0.1.0"` then found next to the field.
+    let dir = getTempDir() / "tnimscriptfieldname"
+    removeDir(dir)
+    defer: removeDir(dir)
+    for name in ["version", "author", "description", "license"]:
+      createDir(dir / name)
+      writeFile(dir / name / name & ".nimble", """
+version = "0.1.0"
+author = "test"
+description = "A package named like a field"
+license = "MIT"
+""")
+      cd dir / name:
+        let (output, exitCode) = execNimble("dump")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check output.contains("name: \"" & name & "\"")
+        check output.contains("version: \"0.1.0\"")
