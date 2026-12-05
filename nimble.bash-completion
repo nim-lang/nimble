@@ -425,8 +425,6 @@ _nimble()
 	    && candids+=(${opts[$((${#opts[@]}-3))]} ${opts[$((${#opts[@]}-2))]})
 	opts+=("" "--disableNimBinaries" "") \
 	    && candids+=(${opts[$((${#opts[@]}-3))]} ${opts[$((${#opts[@]}-2))]})
-	opts+=("" "--maximumTaggedVersions" "") \
-	    && candids+=(${opts[$((${#opts[@]}-3))]} ${opts[$((${#opts[@]}-2))]})
 	opts+=("" "--parser" "declarative nimvm") \
 	    && candids+=(${opts[$((${#opts[@]}-3))]} ${opts[$((${#opts[@]}-2))]})
     fi
