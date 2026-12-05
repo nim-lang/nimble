@@ -1,4 +1,4 @@
-import std/[strscans, strutils, strformat, options]
+import std/[strscans, strutils, options]
 
 import version, cli, common, options, download
 import compat/os
@@ -52,25 +52,6 @@ proc getCsourcesInfoForNim*(version: Version): Future[Option[CsourcesInfo]] {.as
   except CatchableError:
     return none(CsourcesInfo)
 
-when defined(windows):
-  const
-    BatchFile = """
-  @echo off
-  set PATH="$1";%PATH%
-  """
-else:
-  const
-    ShellFile = "export PATH=$1:$$PATH\n"
-
-const ActivationFile = 
-  when defined(windows): "activate.bat" else: "activate.sh"
-
-proc infoAboutActivation(nimDest, nimVersion: string) =
-  when defined(windows):
-    display("Info", nimDest & "installed; activate with 'nim-" & nimVersion & "activate.bat'")
-  else:
-    display("Info", nimDest & "installed; activate with 'source nim-" & nimVersion & "activate.sh'")
-
 proc ensureNimBootstrapSupported*() =
   ## Revisit once an illumos-capable release and its csources chain are available.
   when defined(illumos):
@@ -105,14 +86,6 @@ proc compileNim*(options: Options, nimDest: string, v: VersionRange) {.async.} =
       return
   let nimVersion = v.getNimVersion()
   let canUseCsources = v.kind != verAny
-  let workspace = nimDest.parentDir()
-  if dirExists(workspace / nimDest):
-    if not fileExists(nimDest / ActivationFile):
-      display("Info", &"Directory {nimDest} already exists; remove or rename and try again")
-    else:
-      infoAboutActivation nimDest, $nimVersion
-    return
-
   var major, minor, patch: int
   if not nimVersion.isSpecial: 
     if not scanf($nimVersion, "$i.$i.$i", major, minor, patch):
@@ -181,14 +154,8 @@ proc compileNim*(options: Options, nimDest: string, v: VersionRange) {.async.} =
     # is not necessary afterwards:
     if not keepCsources:
       removeDir csourcesParent / csourcesVersion / "c_code"
-    let pathEntry = workspace / nimDest / "bin"
     #remove nimble so it doesnt interfer with the current one:
     removeFile "bin" / "nimble".addFileExt(ExeExt)
-    when defined(windows):
-      writeFile "activate.bat", BatchFile % pathEntry.replace('/', '\\')
-    else:
-      writeFile "activate.sh", ShellFile % pathEntry
-    infoAboutActivation nimDest, $nimVersion
 
 
 proc useNimFromDir*(options: var Options, realDir: string, v: VersionRange, tryCompiling = false) =
