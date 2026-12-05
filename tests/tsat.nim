@@ -102,6 +102,44 @@ suite "SAT solver":
     check implicated.mapIt(it.name).sorted() == @["alpha", "pin"]
     check failingSet.mapIt(it.name) == @["filler"]
 
+  test "the pinned retry does not run once the search proved there is no solution":
+    # The same conflict as above, which the DPLL search proves (the graph is
+    # small, it cannot overflow its budget). Pinning a package to a single
+    # version only takes versions away, and a solution of a pinned graph would
+    # also solve the unpinned one, so once the search proved there is no
+    # solution the retry can never succeed. It ran anyway, and every pinned
+    # attempt proved the conflict again and started its own retry, each
+    # appending its own failure report. Exactly one failure report (the
+    # top-level one) must remain, and the conflict analysis must survive.
+    var t = {
+      "root": PackageVersions(pkgName: "root", versions: @[
+        PackageMinimalInfo(name: "root", version: newVersion "0.1.0", requires: @[
+          (name: "filler", ver: VersionRange(kind: verAny)),
+          (name: "alpha", ver: VersionRange(kind: verAny)),
+          (name: "pin", ver: parseVersionRange "#abc")], isRoot: true)]),
+      "filler": PackageVersions(pkgName: "filler", versions: @[
+        PackageMinimalInfo(name: "filler", version: newVersion "1.0")]),
+      "alpha": PackageVersions(pkgName: "alpha", versions: @[
+        PackageMinimalInfo(name: "alpha", version: newVersion "2.0", requires: @[
+          (name: "common", ver: parseVersionRange ">= 2.0")])]),
+      "pin": PackageVersions(pkgName: "pin", versions: @[
+        PackageMinimalInfo(name: "pin", version: newVersion "#abc", requires: @[
+          (name: "common", ver: parseVersionRange "< 2.0")])]),
+      "common": PackageVersions(pkgName: "common", versions: @[
+        PackageMinimalInfo(name: "common", version: newVersion "1.0"),
+        PackageMinimalInfo(name: "common", version: newVersion "2.0"),
+      ]),
+    }.toTable()
+
+    var graph = t.toDepGraph()
+    let form = toFormular(graph)
+    var packages = initTable[string, Version]()
+    var output = ""
+    check not solve(graph, form, packages, output, initOptions())
+    checkpoint output
+    check output.count("Failed to find satisfiable solution") == 1
+    check "Minimal set of conflicting dependencies" in output
+
   test "lenient resolves conflicting special versions with warning":
     proc initConflictingSpecialVersionsTable(): Table[string, PackageVersions] =
       {
