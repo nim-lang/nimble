@@ -156,26 +156,3 @@ proc compileNim*(options: Options, nimDest: string, v: VersionRange) {.async.} =
       removeDir csourcesParent / csourcesVersion / "c_code"
     #remove nimble so it doesnt interfer with the current one:
     removeFile "bin" / "nimble".addFileExt(ExeExt)
-
-
-proc useNimFromDir*(options: var Options, realDir: string, v: VersionRange, tryCompiling = false) =
-  const binaryName = when defined(windows): "nim.exe" else: "nim"
-
-  let
-    nim = realDir / "bin" / binaryName
-    fileExists = fileExists(options.nimBin.get(NimBin()).path)
-
-  if not fileExists(nim):
-    if tryCompiling and options.prompt("Develop version of nim was found but it is not compiled. Compile it now?"):
-      waitFor compileNim(options, realDir, v)
-    else:
-      raise nimbleError("Trying to use nim from $1 " % realDir,
-                        "If you are using develop mode nim make sure to compile it.")
-
-  options.nimBin = some makeNimBin(options, nim)
-
-  prependNimBinDirToPath(realDir / "bin")
-  if fileExists:
-    display("Info:", "switching to $1 for compilation" % options.nim, priority = HighPriority)
-  else:
-    display("Info:", "using $1 for compilation" % options.nim, priority = HighPriority)

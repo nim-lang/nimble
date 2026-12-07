@@ -102,8 +102,6 @@ type
     web*: string # Info url for humans.
     alias*: string ## A name of another package, that this package aliases.
 
-  PackageDependenciesInfo* = tuple[deps: HashSet[PackageInfo], pkg: PackageInfo]
-
   SolvedPackage* = object
     pkgName*: string
     version*: Version
