@@ -1092,7 +1092,7 @@ proc isCacheVersionValid*(dir: string, verRange: VersionRange, options: Options)
     discard
   return true
 
-proc isCacheValid(pkgDir, downloadDir, downloadPath, sourceUrl: string,
+proc isCacheValid(pkgDir, downloadDir, sourceUrl: string,
                    verRange: VersionRange, options: Options): bool =
   ## Checks if a cached package directory can be reused.
   ## When the cached download didn't come from `sourceUrl`, or its version
@@ -1107,7 +1107,7 @@ proc isCacheValid(pkgDir, downloadDir, downloadPath, sourceUrl: string,
     removeDir(downloadDir)
     createDir(downloadDir)
     return false
-  if verRange.kind in {verAny, verSpecial} or downloadPath == "":
+  if verRange.kind in {verAny, verSpecial}:
     return true
   try:
     let nimbleFile = findNimbleFile(pkgDir, error = false, options, warn = false)
@@ -1123,22 +1123,9 @@ proc isCacheValid(pkgDir, downloadDir, downloadPath, sourceUrl: string,
     discard
   return true
 
-proc downloadPkgDir*(url: string,
-                     verRange: VersionRange,
-                     subdir: string,
-                     options: Options,
-                     vcsRevision: Sha1Hash = notSetSha1Hash,
-                     downloadPath: string = ""
-): (string, string) =
-  let downloadDir =
-    if downloadPath == "":
-      (getNimbleTempDir() / getDownloadDirName(url, verRange, vcsRevision))
-    else:
-      downloadPath
-
-  createDir(downloadDir)
-
-  result = (downloadDir, downloadDir / subdir)
+proc downloadPkgDir*(downloadPath, subdir: string): (string, string) =
+  createDir(downloadPath)
+  result = (downloadPath, downloadPath / subdir)
 
 proc downloadPkg*(url: string, verRange: VersionRange,
                   downMethod: DownloadMethod,
@@ -1152,8 +1139,6 @@ proc downloadPkg*(url: string, verRange: VersionRange,
   ## Downloads the repository as specified by ``url`` and ``verRange`` using
   ## the download method specified.
   ##
-  ## If `downloadPath` isn't specified a location in /tmp/ will be used.
-  ##
   ## Returns the directory where it was downloaded (subdir is appended) and
   ## the concrete version  which was downloaded.
   ##
@@ -1165,13 +1150,13 @@ proc downloadPkg*(url: string, verRange: VersionRange,
   ##   Records the url and revision in a `nimblemeta.json`. Off for directories
   ##   the user works in, where git is the live answer and a snapshot is a lie.
 
-  let (downloadDir, pkgDir) = downloadPkgDir(url, verRange, subdir, options, vcsRevision, downloadPath)
+  let (downloadDir, pkgDir) = downloadPkgDir(downloadPath, subdir)
   result.dir = pkgDir
 
   #when using a persistent download dir we can skip the download if it's already done
   #(a directory the user works in, with no metadata, is never replaced)
   let sourceUrl = if writeMetaData: url else: ""
-  if isCacheValid(result.dir, downloadDir, downloadPath, sourceUrl, verRange, options):
+  if isCacheValid(result.dir, downloadDir, sourceUrl, verRange, options):
     return
 
   # Offline, the clone version discovery keeps for this URL can stand in for the
@@ -1239,8 +1224,6 @@ proc downloadPkgAsync*(url: string, verRange: VersionRange,
   ## Downloads the repository as specified by ``url`` and ``verRange`` using
   ## the download method specified.
   ##
-  ## If `downloadPath` isn't specified a location in /tmp/ will be used.
-  ##
   ## Returns the directory where it was downloaded (subdir is appended) and
   ## the concrete version  which was downloaded.
   ##
@@ -1252,13 +1235,13 @@ proc downloadPkgAsync*(url: string, verRange: VersionRange,
   ##   Records the url and revision in a `nimblemeta.json`. Off for directories
   ##   the user works in, where git is the live answer and a snapshot is a lie.
 
-  let (downloadDir, pkgDir) = downloadPkgDir(url, verRange, subdir, options, vcsRevision, downloadPath)
+  let (downloadDir, pkgDir) = downloadPkgDir(downloadPath, subdir)
   result.dir = pkgDir
 
   #when using a persistent download dir we can skip the download if it's already done
   #(a directory the user works in, with no metadata, is never replaced)
   let sourceUrl = if writeMetaData: url else: ""
-  if isCacheValid(result.dir, downloadDir, downloadPath, sourceUrl, verRange, options):
+  if isCacheValid(result.dir, downloadDir, sourceUrl, verRange, options):
     return
 
   # Offline, the clone version discovery keeps for this URL can stand in for the
