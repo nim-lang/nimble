@@ -308,8 +308,10 @@ proc attemptSatisfiable(f: Form; s: var Solution): SatAttemptOutcome =
 
 const MaxSolveRotations = 24
   ## How many alternative node orderings to try when the SAT search exceeds its
-  ## iteration budget. Each attempt is bounded by the solver's own budget
-  ## (~hundreds of ms), so this caps the extra work at a few seconds.
+  ## iteration budget. Each attempt is bounded by the solver's iteration
+  ## budget, which takes ~hundreds of ms on small graphs but seconds on large
+  ## ones (2-4 s on nimbus-eth1's graph), so 24 attempts can amount to minutes
+  ## of extra work, not seconds.
 
 proc rotatedGraph(g: DepGraph; shift: int): DepGraph =
   ## Same graph, with the non-root nodes rotated by `shift`. The DPLL search
@@ -464,25 +466,35 @@ proc solve*(g: var DepGraph; f: Form, packages: var Table[string, Version], outp
     # package whose removal changes nothing cannot fix the solve.
     let retryCandidates = if implicated.len > 0: implicated else: failingSet
     if retryCandidates.len > 0:
-      var newGraph = g
+      # The retry can only succeed when the search ran out of budget:
+      # pinning a package to a single version only takes versions away, and a
+      # solution of a pinned graph would also solve the unpinned one, so once
+      # the search proved there is no solution no pin can succeed - and every
+      # pinned attempt would prove it again and start its own retry.
+      if outcome != saoUnsat:
+        var newGraph = g
 
-      # Try each failing package
-      for pkg in retryCandidates:
-        let idx = findDependencyForDep(newGraph, pkg.name)
-        if idx >= 0:
-          let originalVersions = newGraph.nodes[idx].versions
-          # Try each version once, from newest to oldest
-          for ver in originalVersions:
-            let attempt = (pkgName: pkg.name, version: ver.version)
-            if attempt notin triedVersions:
-              triedVersions.add(attempt)
-              # echo "Trying package ", pkg.name, " version ", ver.version
-              newGraph.nodes[idx].versions = @[ver]  # Try just this version
-              let newForm = toFormular(newGraph, options.resolutionAlgorithm)
-              if solve(newGraph, newForm, packages, output, triedVersions, options):
-                return true
-          # Restore original versions if no solution found
-          newGraph.nodes[idx].versions = originalVersions
+        # Try each failing package
+        for pkg in retryCandidates:
+          let idx = findDependencyForDep(newGraph, pkg.name)
+          if idx >= 0:
+            let originalVersions = newGraph.nodes[idx].versions
+            # Try each version once, most preferred first: the sequence is
+            # ordered least preferred first (see the cmp in toFormular), so
+            # this is newest first under the default raMaxVer, oldest first
+            # under raMinVer.
+            for i in countdown(originalVersions.high, 0):
+              let ver = originalVersions[i]
+              let attempt = (pkgName: pkg.name, version: ver.version)
+              if attempt notin triedVersions:
+                triedVersions.add(attempt)
+                # echo "Trying package ", pkg.name, " version ", ver.version
+                newGraph.nodes[idx].versions = @[ver]  # Try just this version
+                let newForm = toFormular(newGraph, options.resolutionAlgorithm)
+                if solve(newGraph, newForm, packages, output, triedVersions, options):
+                  return true
+            # Restore original versions if no solution found
+            newGraph.nodes[idx].versions = originalVersions
       
       output.add "\n\nFinal error message:\n"  # Add a separator
       output.add errorMsg

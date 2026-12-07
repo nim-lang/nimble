@@ -80,8 +80,6 @@ proc initPkgList(pkgInfo: PackageInfo, options: Options, nimBin: Option[string])
 
 proc getNimDir(options: var Options, nimBin: var Option[string]): string
 
-proc solvePkgs(rootPackage: PackageInfo, options: var Options, nimBin: var Option[string]) {.instrument.}
-
 proc setup(options: Options, nimBin: Option[string])
 
 proc develop(options: var Options, nimBinParam: Option[string])
