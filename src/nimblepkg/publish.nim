@@ -23,6 +23,51 @@ const
   ApiTokenEnvironmentVariable = "NIMBLE_GITHUB_API_TOKEN"
   ReposUrl = "https://api.github.com/repos/"
   defaultBranch = "master" # Default branch on https://github.com/nim-lang/packages
+  PushTokenVar = "NIMBLE_PUBLISH_TOKEN"
+  # Answers git's request for a password with the token in `PushTokenVar`.
+  PushTokenHelper = "!f() { test \"$1\" = get && echo \"password=$" &
+                    PushTokenVar & "\"; }; f"
+
+proc saveToken*(path, token: string) =
+  ## Writes `token` to `path`, readable and writable by the user only.
+  writeFile(path, "")
+  setFilePermissions(path, {fpUserRead, fpUserWrite})
+  writeFile(path, token)
+
+proc loadToken*(path: string): string =
+  ## Reads the token in `path`. The file is made the user's only, as
+  ## `saveToken` writes it.
+  result = readFile(path).strip()
+  when defined(posix):
+    let perms = getFilePermissions(path)
+    let userPerms = perms * {fpUserRead, fpUserWrite, fpUserExec}
+    if perms != userPerms:
+      try:
+        setFilePermissions(path, userPerms)
+      except OSError:
+        display("Warning:", "Could not change the permissions of " & path &
+                " to the user's only.", Warning, HighPriority)
+
+proc gitWithPushToken*(args: string): string =
+  ## A git command that gets its password from the token in `PushTokenVar`
+  ## (see `withPushToken`). The empty `credential.helper` drops the helpers
+  ## the user has set up, so the one after it is the only one asked.
+  "git -c credential.helper= -c " &
+    quoteShell("credential.helper=" & PushTokenHelper) & " " & args
+
+template withPushToken*(token: string, body: untyped) =
+  ## Runs `body` with `token` available to `gitWithPushToken` commands.
+  putEnv(PushTokenVar, token)
+  try:
+    body
+  finally:
+    delEnv(PushTokenVar)
+
+proc pushCmd*(user, branch: string): string =
+  ## Pushes `branch` to `user`'s fork of the packages repository.
+  gitWithPushToken("push " &
+    quoteShell("https://" & user & "@github.com/" & user & "/packages") & " " &
+    quoteShell(branch))
 
 proc userAborted() =
   raise nimbleError("User aborted the process.")
@@ -51,7 +96,7 @@ proc requestNewToken(cfg: Config): string =
   let tokenWritePath = cfg.nimbleDir / ApiKeyFile
   display("Info:", "Writing access token to file:" & tokenWritePath,
           priority = HighPriority)
-  writeFile(tokenWritePath, token)
+  saveToken(tokenWritePath, token)
   sleep(3000)
   return token
 
@@ -78,7 +123,7 @@ proc getGithubAuth(o: Options): Auth =
     # try to read from disk, if it cannot be found write a new one
     try:
       let apiTokenFilePath = cfg.nimbleDir / ApiKeyFile
-      result.token = readFile(apiTokenFilePath).strip()
+      result.token = loadToken(apiTokenFilePath)
       display("Info:", "Using GitHub API Token in file: " & apiTokenFilePath,
               priority = HighPriority)
     except IOError:
@@ -282,11 +327,12 @@ proc publish*(p: PackageInfo, o: Options) =
     # The repo will have 0 branches created at this point. So the
     # below command will always work.
     doCmd("git checkout -b " & defaultBranch)
-    doCmd("git pull https://github.com/" & auth.user & "/packages")
+    doCmd("git pull " & quoteShell("https://github.com/" & auth.user & "/packages"))
     # Make sure to update the fork
     display("Updating", "the fork", priority = HighPriority)
     doCmd("git pull https://github.com/nim-lang/packages.git " & defaultBranch)
-    doCmd("git push https://" & auth.token & "@github.com/" & auth.user & "/packages " & defaultBranch)
+    withPushToken auth.token:
+      doCmd(pushCmd(auth.user, defaultBranch))
 
   if not dirExists(pkgsDir):
     raise nimbleError(
@@ -299,10 +345,12 @@ proc publish*(p: PackageInfo, o: Options) =
   cd pkgsDir:
     editJson(p, url, tags, downloadMethod)
     let branchName = "add-" & p.basicInfo.name & getTime().utc.format("HHmm")
-    doCmd("git checkout -B " & branchName)
-    doCmd("git commit packages.json -m \"Added package " & p.basicInfo.name & "\"")
+    doCmd("git checkout -B " & quoteShell(branchName))
+    doCmd("git commit packages.json -m " &
+          quoteShell("Added package " & p.basicInfo.name))
     display("Pushing", "to remote of fork.", priority = HighPriority)
-    doCmd("git push https://" & auth.token & "@github.com/" & auth.user & "/packages " & branchName)
+    withPushToken auth.token:
+      doCmd(pushCmd(auth.user, branchName))
     let prUrl = createPullRequest(auth, p, url, branchName)
     display("Success:", "Pull request successful, check at " & prUrl , DisplayType.Success, HighPriority)
   waitFor auth.session.closeWait()
