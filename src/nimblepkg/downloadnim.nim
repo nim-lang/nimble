@@ -6,6 +6,8 @@ import chronos/apps/http/[httpclient, httpcommon]
 
 import zippy/tarballs as zippy_tarballs
 import zippy/ziparchives as zippy_zips
+# Not `checksums/sha2`: it doesn't build with Nim 1.6.
+from bearssl/hash import Sha256Context, sha256Init, sha256Update, sha256Out
 
 import common, options, packageinfo, packageinfotypes, nimenv, download, packagemetadatafile
 
@@ -137,7 +139,20 @@ proc getPlatformString*(arch: int): string =
   else:
     return os
 
-proc getNightliesUrl*(parsedContents: JsonNode, arch: int): (string, string) =
+type NimArchive* = tuple[url, digest: string]
+  ## Where a Nim archive is published, with the digest published for it ("" when
+  ## there is none).
+
+const officialNimHosts = ["nim-lang.org", "github.com"]
+
+proc isOfficialNimUrl(url: string): bool =
+  ## Whether `url` is an https URL on one of the hosts Nim is published on.
+  let uri = parseUri(url)
+  uri.scheme == "https" and uri.port.len == 0 and
+    uri.hostname.toLowerAscii in officialNimHosts
+
+proc getNightliesUrl*(parsedContents: JsonNode, arch: int): (string, string, string) =
+  ## The URL, release tag and digest of the newest devel nightly for this platform.
   let os =
     when defined(windows):
       "windows"
@@ -156,20 +171,21 @@ proc getNightliesUrl*(parsedContents: JsonNode, arch: int): (string, string) =
   # No native nightly binaries: let the caller fall back to source. An empty
   # string would otherwise match every asset, including incompatible binaries.
   if os.len == 0:
-    return ("", "")
+    return ("", "", "")
   for jn in parsedContents.getElems():
     if jn["name"].getStr().contains("devel"):
       let tagName = jn{"tag_name"}.getStr("")
       for asset in jn["assets"].getElems():
         let aname = asset["name"].getStr()
         let url = asset{"browser_download_url"}.getStr("")
-        if os in aname:
+        let digest = asset{"digest"}.getStr("")
+        if os in aname and isOfficialNimUrl(url):
           when not defined(macosx):
             if "x" & $arch in aname:
-              result = (url, tagName)
+              result = (url, tagName, digest)
           else:
             if not isAppleSilicon():
-              result = (url, tagName)
+              result = (url, tagName, digest)
         if result[0].len != 0:
           break
     if result[0].len != 0:
@@ -380,9 +396,6 @@ proc finish(tracker: var ProgressTracker) =
     showBar(1, 0)
     echo ""
 
-type HttpNotFoundError = object of HttpRequestError
-  ## The server answered 404: the only answer that says the file doesn't exist.
-
 proc downloadFileNim(url, outputPath: string, disableSslCertCheck = false) {.async.} =
   displayDebug("Downloading using Chronos")
   let flags = if disableSslCertCheck:
@@ -447,7 +460,31 @@ proc downloadFileNim(url, outputPath: string, disableSslCertCheck = false) {.asy
   finally:
     await session.closeWait()
 
-proc downloadFile*(url, outputPath: string, disableSslCertCheck = false) {.async.} =
+proc fileSha256(path: string): string =
+  ## The SHA-256 of the file at `path`, in lowercase hex.
+  var data = readFile(path)
+  var ctx: Sha256Context
+  sha256Init(ctx)
+  if data.len > 0:
+    sha256Update(ctx, addr data[0], csize_t(data.len))
+  var digest = newString(32)
+  sha256Out(ctx, addr digest[0])
+  digest.toHex.toLowerAscii
+
+proc parseSha256(published: string): string =
+  ## The SHA-256 in `published`: release data's "sha256:<hex>", or a `.sha256`
+  ## file's "<hex>  <file name>". "" when it holds none.
+  var text = published.strip()
+  text.removePrefix("sha256:")
+  let fields = text.splitWhitespace()
+  if fields.len > 0 and fields[0].len == 64 and fields[0].allCharsInSet(HexDigits):
+    result = fields[0].toLowerAscii
+
+proc downloadFile*(
+    url, outputPath: string, disableSslCertCheck = false, sha256 = ""
+) {.async.} =
+  ## Downloads `url` to `outputPath`. When `sha256` is given, the file must have
+  ## it, or nothing is kept.
   # For debugging.
   display("GET:", url, priority = DebugPriority)
 
@@ -469,6 +506,10 @@ proc downloadFile*(url, outputPath: string, disableSslCertCheck = false) {.async
     exc.msg = url & ": " & exc.msg
     raise exc
 
+  if sha256.len > 0 and fileSha256(tempOutputPath) != sha256:
+    removeFile(tempOutputPath)
+    raise newException(NimbleError,
+      "The file downloaded from $1 doesn't match its published checksum." % url)
   moveFile(tempOutputPath, outputPath)
 
 proc getDownloadPath*(downloadUrl: string, options: Options): string =
@@ -478,47 +519,73 @@ proc getDownloadPath*(downloadUrl: string, options: Options): string =
   # report(initTiming(DownloadTime, url, startTime, $LabelSuccess), params)
 
 proc needsDownload(
-    downloadUrl: string, outputPath: var string, options: Options
+    downloadUrl: string, outputPath: var string, options: Options, sha256 = ""
 ): bool =
-  ## Returns whether the download should commence.
+  ## Returns whether the download should commence: there is no copy yet, or,
+  ## when `sha256` is given, the copy there doesn't have it.
   ##
   ## The `outputPath` argument is filled with the valid download path.
   result = true
   outputPath = getDownloadPath(downloadUrl, options)
   if outputPath.fileExists():
-    # TODO: Verify sha256.
+    if sha256.len > 0 and fileSha256(outputPath) != sha256:
+      display("Info:", "$1 doesn't match its published checksum, downloading it again" %
+              outputPath, priority = HighPriority)
+      removeFile(outputPath)
+      return true
     display("Info:", "$1 already downloaded" % outputPath, priority = HighPriority)
     return false
 
-proc getBinaryUrlFromReleases*(version: Version, arch: int, disableSslCertCheck = false): Future[Option[string]] {.async.} =
+proc publishedSha256(
+    url, digest: string, disableSslCertCheck: bool
+): Future[string] {.async.} =
+  ## The SHA-256 published for the Nim archive at `url`: `digest` when the
+  ## release data has one, otherwise the `.sha256` file nim-lang.org keeps next
+  ## to its archives. "" when neither exists.
+  result = parseSha256(digest)
+  if result.len == 0 and parseUri(url).hostname == "nim-lang.org":
+    try:
+      result = parseSha256(await retrieveUrl(url & ".sha256", disableSslCertCheck))
+    except HttpNotFoundError:
+      discard
+  if result.len == 0:
+    displayDebug("Checksum", "none published for " & url)
+
+proc downloadNimArchive*(url, digest: string, options: Options): Future[string] {.async.} =
+  ## Downloads the Nim archive at `url` into the binaries dir, or reuses the copy
+  ## already there, and returns its path. Either way it must have the SHA-256
+  ## published for it (`digest`, or nim-lang.org's `.sha256` file), when there is one.
+  let sha256 = await publishedSha256(url, digest, options.disableSslCertCheck)
+  var outputPath: string
+  if needsDownload(url, outputPath, options, sha256):
+    await downloadFile(url, outputPath, options.disableSslCertCheck, sha256)
+  return outputPath
+
+proc getBinaryFromReleases*(
+    releases: JsonNode, version: Version, platform: string
+): Option[NimArchive] =
+  ## The prebuilt Nim `releases` (nim-lang.org's releases.json) lists for
+  ## `version` on `platform`, if any. Only URLs on the hosts Nim is published on
+  ## are used.
+  let platformData = releases{$version, platform}
+  if platformData.isNil:
+    return none(NimArchive)
+  let digest = platformData{"digest"}.getStr()
+  # Prefer nimlang_url if available, otherwise use github_url
+  for key in ["nimlang_url", "github_url"]:
+    let url = platformData{key}.getStr()
+    if isOfficialNimUrl(url):
+      return some (url: url, digest: digest)
+  return none(NimArchive)
+
+proc getBinaryUrlFromReleases*(version: Version, arch: int, disableSslCertCheck = false): Future[Option[NimArchive]] {.async.} =
   ## Get the binary download URL for a specific version and platform from releases.json
   ## Returns None if the platform/version combination is not available
   try:
     let rawContents = await retrieveUrl(releasesJsonUrl, disableSslCertCheck)
-    let parsedContents = parseJson(rawContents)
-    let versionStr = $version
-
-    if not parsedContents.hasKey(versionStr):
-      return none(string)
-
-    let versionData = parsedContents[versionStr]
-    let platformStr = getPlatformString(arch)
-
-    if not versionData.hasKey(platformStr):
-      # Platform not available for this version
-      return none(string)
-
-    let platformData = versionData[platformStr]
-
-    # Prefer nimlang_url if available, otherwise use github_url
-    if platformData.hasKey("nimlang_url"):
-      return some(platformData["nimlang_url"].getStr())
-    elif platformData.hasKey("github_url"):
-      return some(platformData["github_url"].getStr())
-
-    return none(string)
+    return getBinaryFromReleases(parseJson(rawContents), version, getPlatformString(arch))
   except CatchableError:
-    return none(string)
+    return none(NimArchive)
 
 proc canExtractNimXz*(): bool =
   ## Whether this system can decompress Nim's prebuilt `.tar.xz` binary.
@@ -550,13 +617,13 @@ proc downloadImpl(version: Version, options: Options): Future[string] {.async.} 
   let arch = getGccArch(options)
   displayDebug("Detected", "arch as " & $arch & "bit")
   if version.isSpecial():
-    var reference, url = ""
+    var reference, url, digest = ""
     if $version in ["#devel", "#head"]: # and not params.latest:
       # Install nightlies by default for devel channel
       try:
         let rawContents = await retrieveUrl(githubNightliesReleasesUrl, options.disableSslCertCheck)
         let parsedContents = parseJson(rawContents)
-        (url, reference) = getNightliesUrl(parsedContents, arch)
+        (url, reference, digest) = getNightliesUrl(parsedContents, arch)
         if url.len == 0:
           display(
             "Warning",
@@ -586,12 +653,7 @@ proc downloadImpl(version: Version, options: Options): Future[string] {.async.} 
     display(
       "Downloading", "Nim $1 from $2" % [reference, "GitHub"], priority = HighPriority
     )
-    var outputPath: string
-    if not needsDownload(url, outputPath, options):
-      return outputPath
-
-    await downloadFile(url, outputPath, options.disableSslCertCheck)
-    result = outputPath
+    return await downloadNimArchive(url, digest, options)
   else:
     display(
       "Downloading",
@@ -599,22 +661,17 @@ proc downloadImpl(version: Version, options: Options): Future[string] {.async.} 
       priority = HighPriority,
     )
 
-    var outputPath: string
-
     # Nim ships prebuilt binaries only as `.tar.xz`. Only consider the binary if
     # this system can actually decompress xz; otherwise fall through to a source
     # build from the `.tar.gz` (which `tar`/zippy can always unpack). See #1758.
     let canXz = canExtractNimXz()
-    let binaryUrlOpt =
+    let binaryOpt =
       if canXz: await getBinaryUrlFromReleases(version, arch, options.disableSslCertCheck)
-      else: none(string)
-    if binaryUrlOpt.isSome():
-      let binUrl = binaryUrlOpt.get()
-      if not needsDownload(binUrl, outputPath, options):
-        return outputPath
+      else: none(NimArchive)
+    if binaryOpt.isSome():
+      let binary = binaryOpt.get()
       try:
-        await downloadFile(binUrl, outputPath, options.disableSslCertCheck)
-        return outputPath
+        return await downloadNimArchive(binary.url, binary.digest, options)
       except HttpRequestError:
         display(
           "Info:",
@@ -648,10 +705,7 @@ proc downloadImpl(version: Version, options: Options): Future[string] {.async.} 
 
     # Fall back to source tarball. Use `.tar.gz` when we can't decompress xz.
     let url = (if canXz: websiteUrlXz else: websiteUrlGz) % $version
-    if not needsDownload(url, outputPath, options):
-      return outputPath
-    await downloadFile(url, outputPath, options.disableSslCertCheck)
-    result = outputPath
+    return await downloadNimArchive(url, "", options)
 
 proc downloadNim*(version: Version, options: Options): Future[string] {.async.} =
   ## Returns the path of the downloaded .tar.(gz|xz) file.

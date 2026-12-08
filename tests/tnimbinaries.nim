@@ -7,7 +7,7 @@ when not defined(windows):
   # skipped on Windows; an unconditional import trips "compilation without
   # warnings" there with [UnusedImport].
   import nimblepkg/cli
-import std/[os, options, osproc, strutils]
+import std/[os, options, osproc, strutils, json, sequtils]
 import chronos
 import testscommon
 from nimblepkg/common import cd, NimbleError
@@ -72,6 +72,76 @@ suite "Nim binaries":
     let version = newVersion("1.2.8")
     let path = waitFor downloadNim(version, options)
     check path.fileExists()
+    # A copy that no longer matches what was published is downloaded again.
+    let downloaded = readFile(path)
+    writeFile(path, "changed")
+    check waitFor(downloadNim(version, options)) == path
+    let downloadedAgain = readFile(path) == downloaded
+    check downloadedAgain
+
+  test "Nim archives are checked against their published checksum":
+    let server = createStreamServer(initTAddress("127.0.0.1:0"), serveLargeHeaders)
+    server.start()
+    var options = initOptions()
+    options.nimBinariesDir = getTempDir() / "nimble_test_archive_checksum"
+    removeDir(options.nimBinariesDir)
+    let url = "http://" & $server.localAddress() & "/nim.tar.gz"
+    let path = getDownloadPath(url, options)
+    const published = "sha256:d7173a5a144119ebdcc98a8eca9202701e8e7cec2a5521a09bcf3e54e1aed070"
+    try:
+      expect NimbleError:
+        discard waitFor downloadNimArchive(url, "sha256:" & '0'.repeat(64), options)
+      check not fileExists(path)
+      check toSeq(walkDir(options.nimBinariesDir)).len == 0
+
+      check waitFor(downloadNimArchive(url, published, options)) == path
+      check readFile(path) == "nim!"
+
+      writeFile(path, "changed")
+      check waitFor(downloadNimArchive(url, published, options)) == path
+      check readFile(path) == "nim!"
+    finally:
+      removeDir(options.nimBinariesDir)
+      server.stop()
+      waitFor server.closeWait()
+
+  test "Nim release data is only used for the official download hosts":
+    let releases = parseJson("""{"2.2.4": {
+      "linux_x64": {"nimlang_url": "https://nim-lang.org/download/a.tar.xz",
+                    "digest": "sha256:aa"},
+      "linux_arm64": {"nimlang_url": "https://example.com/b.tar.xz",
+                      "github_url": "https://github.com/nim-lang/nightlies/b.tar.xz"},
+      "macosx_x64": {"nimlang_url": "http://nim-lang.org/download/c.tar.xz"},
+      "windows_x64": {"github_url": "https://github.com@example.com/d.zip"},
+      "windows_x32": {"github_url": "https://github.com.example.com/e.zip"}}}""")
+    let version = newVersion("2.2.4")
+    check getBinaryFromReleases(releases, version, "linux_x64") ==
+      some (url: "https://nim-lang.org/download/a.tar.xz", digest: "sha256:aa")
+    check getBinaryFromReleases(releases, version, "linux_arm64") ==
+      some (url: "https://github.com/nim-lang/nightlies/b.tar.xz", digest: "")
+    check getBinaryFromReleases(releases, version, "macosx_x64").isNone
+    check getBinaryFromReleases(releases, version, "windows_x64").isNone
+    check getBinaryFromReleases(releases, version, "windows_x32").isNone
+    check getBinaryFromReleases(releases, version, "linux_x32").isNone
+    check getBinaryFromReleases(releases, newVersion("2.2.6"), "linux_x64").isNone
+
+  test "nightly Nim builds only come from the official download host":
+    when defined(linux) or defined(windows):
+      let releases = parseJson("""[{"name": "devel", "tag_name": "latest-devel",
+        "assets": [
+          {"name": "linux_x64.tar.xz", "digest": "sha256:aa",
+           "browser_download_url": "https://example.com/linux_x64.tar.xz"},
+          {"name": "windows_x64.zip", "digest": "sha256:aa",
+           "browser_download_url": "https://example.com/windows_x64.zip"},
+          {"name": "linux_x64.tar.xz", "digest": "sha256:bb",
+           "browser_download_url": "https://github.com/nim-lang/nightlies/linux_x64.tar.xz"},
+          {"name": "windows_x64.zip", "digest": "sha256:bb",
+           "browser_download_url": "https://github.com/nim-lang/nightlies/windows_x64.zip"}]}]""")
+      let file = when defined(linux): "linux_x64.tar.xz" else: "windows_x64.zip"
+      check getNightliesUrl(releases, 64) ==
+        ("https://github.com/nim-lang/nightlies/" & file, "latest-devel", "sha256:bb")
+    else:
+      skip()
 
   test "a Nim branch that doesn't exist is reported as missing":
     var options = initOptions()

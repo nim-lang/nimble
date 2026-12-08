@@ -29,8 +29,8 @@ suite "Compiler download platform selection":
           {"name": "windows_x64.zip", "browser_download_url": "https://example.invalid/windows"}
         ]}
       ]""")
-      check getNightliesUrl(releases, 64) == ("", "")
-      check getNightliesUrl(releases, 32) == ("", "")
+      check getNightliesUrl(releases, 64) == ("", "", "")
+      check getNightliesUrl(releases, 32) == ("", "", "")
     else:
       skip()
 

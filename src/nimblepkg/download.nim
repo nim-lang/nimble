@@ -491,6 +491,9 @@ proc sendWithRedirect*(request: HttpClientRequestRef): Future[HttpClientResponse
         headers = headers.toList(), body = request.buffer)
       result = await request.send()
 
+type HttpNotFoundError* = object of HttpRequestError
+  ## The server answered 404: the only answer that says the file doesn't exist.
+
 proc retrieveUrl*(url: string, disableSslCertCheck = false): Future[string] {.async.} =
   display("Http", "Requesting " & url, priority = DebugPriority)
   let flags = if disableSslCertCheck:
@@ -509,8 +512,10 @@ proc retrieveUrl*(url: string, disableSslCertCheck = false): Future[string] {.as
       let response = await request.sendWithRedirect()
       if response.status >= 400:
         await response.closeWait()
-        raise newException(HttpRequestError,
-                           "Server returned status: " & $response.status)
+        let msg = "Server returned status: " & $response.status
+        if response.status == 404:
+          raise newException(HttpNotFoundError, msg)
+        raise newException(HttpRequestError, msg)
       else:
         let data = bytesToString(await response.getBodyBytes())
         await response.closeWait()
