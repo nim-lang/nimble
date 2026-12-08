@@ -2,10 +2,85 @@
 # BSD License. Look at license.txt for more info.
 
 {.used.}
-import std/[unittest, os, osproc]
+import std/[unittest, os, osproc, strutils]
 import nimblepkg/[publish, options, packageinfo, cli]
 
+template withEnvVar(name, value: string, body: untyped) =
+  let hadOld = existsEnv(name)
+  let old = getEnv(name)
+  putEnv(name, value)
+  try:
+    body
+  finally:
+    if hadOld: putEnv(name, old)
+    else: delEnv(name)
+
 suite "publish":
+  test "the GitHub token file is the user's only":
+    when defined(windows):
+      skip()
+    else:
+      let dir = getTempDir() / "nimble_publish_token"
+      removeDir(dir)
+      createDir(dir)
+      defer: removeDir(dir)
+      let file = dir / "github_api_token"
+      const userOnly = {fpUserRead, fpUserWrite}
+
+      saveToken(file, "secret")
+      check readFile(file) == "secret"
+      check getFilePermissions(file) == userOnly
+
+      # A file written by an earlier nimble.
+      writeFile(file, "earlier\n")
+      setFilePermissions(file, userOnly + {fpGroupRead, fpOthersRead})
+      check loadToken(file) == "earlier"
+      check getFilePermissions(file) == userOnly
+
+  test "pushes to the fork get the token from a credential helper":
+    let dir = getTempDir() / "nimble_publish_helper"
+    removeDir(dir)
+    createDir(dir)
+    defer: removeDir(dir)
+    # One of the user's own helpers, which must not be the one that answers.
+    let params = strip(getEnv("GIT_CONFIG_PARAMETERS") &
+                       " 'credential.helper=!echo password=other'")
+    var output = ""
+    withEnvVar("GIT_CONFIG_PARAMETERS", params):
+      withEnvVar("GIT_TERMINAL_PROMPT", "0"):
+        withPushToken "tok123":
+          output = execCmdEx(gitWithPushToken("credential fill"),
+            workingDir = dir,
+            input = "protocol=https\nhost=github.com\nusername=someone\n\n").output
+    check "password=tok123" in output.splitLines
+
+  test "pushes to the fork pass the names to git as they are":
+    when defined(windows):
+      skip()
+    else:
+      let dir = getTempDir() / "nimble_publish_push"
+      removeDir(dir)
+      createDir(dir / "bin")
+      defer: removeDir(dir)
+      # A `git` that only records its arguments, one per line.
+      let argsFile = dir / "args"
+      writeFile(dir / "bin" / "git", "#!/bin/sh\n" &
+        "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > " &
+        quoteShell(argsFile) & "\n")
+      setFilePermissions(dir / "bin" / "git",
+                         {fpUserRead, fpUserWrite, fpUserExec})
+
+      let user = "someone$(touch ran)"
+      let branch = "add-pkg;touch ran"
+      withEnvVar("PATH", dir / "bin" & PathSep & getEnv("PATH")):
+        withPushToken "tok123":
+          check execCmdEx(pushCmd(user, branch), workingDir = dir).exitCode == 0
+      let args = readFile(argsFile).strip.splitLines
+      check "https://" & user & "@github.com/" & user & "/packages" in args
+      check args[^1] == branch
+      check not fileExists(dir / "ran")
+      check "tok123" notin args.join("\n")
+
   test "gatherPublishData resolves the repo URL from the local repo without any GitHub network access (#1738)":
     # The publish flow used to open the GitHub session *before* prompting the
     # user for tags, so a slow answer let the connection go stale. All the
