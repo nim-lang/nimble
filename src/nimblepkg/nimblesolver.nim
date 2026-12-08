@@ -1,5 +1,6 @@
 import version, packageinfotypes, packageinfo, options, tools, cli, common, urls
 import versiondiscovery
+from download import getUrlData
 import nimblesat, nimblepubgrub
 import lockfile, declarativeparser, sha1hashes
 
@@ -136,6 +137,8 @@ proc normalizeRequirements*(pkgVersionTable: var Table[string, PackageVersions],
             let oldReq = req.name
             req.name = newPkgName
             options.satResult.normalizedRequirements[newPkgName] = oldReq
+            options.satResult.urlRequiredBy.mgetOrPut(oldReq, @[]).addUnique(
+              pkgVersion.name & " " & $pkgVersion.version)
         req.name = req.name.resolveAlias(options)
 
   # Heal URL/name split-brain: version discovery can key one repo's versions
@@ -363,12 +366,14 @@ proc discoverLazily*(root: PackageMinimalInfo, discovery: LazyDiscovery,
           versions.addVersionUnique mi
       pv.versions = versions
   let normalized = options.satResult.normalizedRequirements
+  let urlRequiredBy = options.satResult.urlRequiredBy
   while true:
     var universe = result
     universe.normalizeRequirements(options)
     universe.normalizeSpecialVersions(options, warn = false)
     universe.overrideWithFileCopies()
     options.satResult.normalizedRequirements = normalized
+    options.satResult.urlRequiredBy = urlRequiredBy
     let answer = universe.solveWithPubGrub(options.resolutionAlgorithm,
       preferred, unfetched = proc (req: PkgTuple): bool =
         req.fetchKey notin arrived and req.fetchKey notin known)
@@ -604,6 +609,92 @@ proc solvePackages*(rootPkg: PackageInfo, pkgList: seq[PackageInfo], pkgsToInsta
       
     # echo "Packages in result: ", result.mapIt(it.basicInfo.name & " " & $it.basicInfo.version & " " & $it.metaData.vcsRevision).join(", ")
 
+
+proc warnAboutOtherSources*(satResult: SATResult, options: Options) =
+  ## Warns about each package of the solution that comes from another
+  ## repository than the one the package lists have for its name: through a
+  ## dependency's URL requirement, or because it was installed that way. The
+  ## root package may ask for another repository itself, and its lock file is
+  ## its own too. A warning for now; it will become an error.
+  if needsRefresh(options):
+    return # No package list to compare with.
+  let root = satResult.rootPackage
+  var rewritten = initTable[string, string]()
+  proc sameRepo(a, b: string): bool =
+    ## Whether `a` and `b` name the same repository, as written or as git's
+    ## `url.<base>.insteadOf` settings rewrite them: a package installed by
+    ## name keeps the URL of its clone's remote, which is the rewritten one.
+    proc gitUrl(url: string): string =
+      if url notin rewritten:
+        let (output, exitCode) = doCmdEx("git ls-remote --get-url -- " & url.quoteShell)
+        rewritten[url] = if exitCode == QuitSuccess: output.strip else: url
+      rewritten[url]
+    let (repoA, repoB) = (getUrlData(a)[0], getUrlData(b)[0])
+    sameRepoUrl(repoA, repoB) or sameRepoUrl(repoA.gitUrl, repoB.gitUrl)
+  proc rootAsksFor(name, url: string): bool =
+    for req in root.requires:
+      if req.name.isUrl and sameRepo(req.name, url):
+        return true
+    for locked, dep in satResult.lockFileDeps:
+      if cmpIgnoreCase(locked, name) == 0 and dep.url.len > 0 and
+          sameRepo(dep.url, url):
+        return true
+  proc requiredBy(url: string, inSolution: bool): seq[string] =
+    ## The packages, as "name version", that require `url`: only those in
+    ## the solution when `inSolution`.
+    for req, requirers in satResult.urlRequiredBy:
+      if sameRepo(req, url):
+        for requirer in requirers:
+          if not inSolution or satResult.solvedPkgs.anyIt(
+              cmpIgnoreCase(it.pkgName & " " & $it.version, requirer) == 0):
+            result.addUnique requirer
+  var warned: seq[string]
+  for solved in satResult.solvedPkgs:
+    let name = solved.pkgName
+    if name.isNim or name.isUrl or cmpIgnoreCase(name, root.basicInfo.name) == 0 or
+        warned.anyIt(cmpIgnoreCase(it, name) == 0):
+      continue
+    var installed = none(PackageInfo)
+    for pkg in satResult.pkgs:
+      if cmpIgnoreCase(pkg.basicInfo.name, name) == 0:
+        installed = some pkg
+        if pkg.basicInfo.version == solved.version:
+          break
+    if installed.isSome and installed.get.source == psDevelop:
+      continue
+    # Where it is installed from, or will be: a package not installed yet
+    # comes from its URL requirement when it has one, else from the lists.
+    var source = ""
+    if installed.isSome:
+      source = installed.get.metaData.url
+    else:
+      for normalized, url in satResult.normalizedRequirements:
+        if cmpIgnoreCase(normalized, name) == 0:
+          source = url
+    if source.len == 0 or source.isFileURL:
+      continue
+    var entry = initPackage()
+    if not getPackage(name, options, entry, warnRenamed = false):
+      continue
+    let listed = getUrlData(entry.url)[0]
+    if sameRepo(source, listed) or rootAsksFor(name, source):
+      continue
+    warned.add name
+    var requirers = source.requiredBy(inSolution = true)
+    if requirers.len == 0 and installed.isNone:
+      # Required by a version the solution doesn't have.
+      requirers = source.requiredBy(inSolution = false)
+    let origin =
+      if requirers.len > 0:
+        &"{name} comes from {source} (required by {requirers.join(\", \")})"
+      elif installed.isSome:
+        &"{name} {installed.get.basicInfo.version} in " &
+          &"{installed.get.getNimbleFileDir} was installed from {source}"
+      else:
+        &"{name} comes from {source}"
+    displayWarning(&"{origin}, but the package list has it at {listed}. " &
+      "This will become an error in a future version. To keep using that repository, " &
+      &"add requires \"{source}\" to {root.myPath.extractFilename}.", HighPriority)
 
 proc getPackageInfo*(name: string, pkgs: seq[PackageInfo], version: Option[Version] = none(Version)): Option[PackageInfo] =
     for pkg in pkgs:

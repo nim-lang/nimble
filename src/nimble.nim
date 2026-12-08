@@ -2016,7 +2016,11 @@ proc solvePkgs(rootPackage: PackageInfo, options: var Options, nimBin: var Optio
       for line in pkg.declarativeParserErrors:
         displayWarning(line)
 
-  options.satResult.pass = satDone 
+  # `nimble dump`'s output is read by tools.
+  if options.action.typ != actionDump:
+    options.satResult.warnAboutOtherSources(options)
+
+  options.satResult.pass = satDone
 
 proc developFromSolution(rootPkgName: string, options: var Options, nimBin: Option[string]) =
   ## Clones solved packages into vendor/ based on SAT solver results.
@@ -2240,6 +2244,15 @@ proc runInstallPackagesAction(options: var Options, nimBin: var Option[string]) 
           rootPackage = downloadPkInfoForPv(
             (name: pkg.name, ver: newest.get.toVersionRange), dlOptions,
             doPrompt = false, nimBin = nimBin)
+    let installedAs = rootPackage.basicInfo.name
+    if not pkg.name.isUrl and not pkg.name.isNim and
+        cmpIgnoreStyle(pkg.name, installedAs) != 0:
+      var entry = initPackage()
+      if getPackage(pkg.name, options, entry, warnRenamed = false) and
+          cmpIgnoreStyle(entry.name, installedAs) != 0:
+        displayWarning(&"The repository of {pkg.name} has the package {installedAs}, " &
+          &"so it is installed as {installedAs}. This will become an error in future versions.",
+          HighPriority)
     solvePkgs(rootPackage, options, nimBin)
 
     let rootSolvedPkg = SolvedPackage(
