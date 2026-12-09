@@ -280,12 +280,18 @@ license       = "MIT"
         initRepo()
         commitAll("main")
 
-  proc writePkgListFile(names = @["dep1"]) =
+  proc writePkgListFile(names = @["dep1"], fileUrls = false) =
+    ## `fileUrls` makes downloads shallow clones, as from a remote: git ignores
+    ## `--depth` when it clones a plain local path.
     createDir tempDir
     var records: seq[PackagesListFileRecord]
     for name in names:
+      var url = originsDirPath / name
+      if fileUrls:
+        url = when defined(windows): "file:///" & url.replace('\\', '/')
+              else: "file://" & url
       records.add PackagesListFileRecord(
-        name: name, url: originsDirPath / name, `method`: DownloadMethod.git,
+        name: name, url: url, `method`: DownloadMethod.git,
         tags: @["test"], description: "A test package.", license: "MIT")
     writeFile(pkgListFilePath, (%records).pretty)
 
@@ -419,6 +425,35 @@ license       = "MIT"
 
         check execNimbleYes("install", "--refresh").exitCode == QuitSuccess
         check getPackageDir(pkgsDir, "dep1-0.2.0") != ""
+
+  test "an upper bound resolves after another install read only the newest version (#1964)":
+    # As in the report. A first project requires chronos >= 4.0.0, so only the
+    # newest, 4.6.0, is read and cached. The second requires chronos >= 4.4.0,
+    # which downloads a new clone holding just the 4.6.0 tag, the one version
+    # the cache has. json_rpc rules 4.6.0 out, so the second project needs
+    # 4.4.0, a version only the remote's tags show.
+    withCleanDirs:
+      writePkgListFile(@["chronos", "json_rpc"], fileUrls = true)
+      usePackageListFile pkgListFilePath:
+        initDepOrigin(@["4.0.0", "4.2.0", "4.4.0", "4.6.0"], "chronos")
+        cdNewDir originsDirPath / "json_rpc":
+          initRepo()
+          for version in ["0.7.0", "0.8.0", "0.9.0"]:
+            writeDepVersion(version, "json_rpc", "chronos >= 4.0.0 & < 4.6.0")
+        cdNewDir tempDir / "eth":
+          writeFile("eth.nimble",
+            (nimbleFileTemplate % "0.1.0") & "requires \"chronos >= 4.0.0\"\n")
+          check execNimbleYes("install").exitCode == QuitSuccess
+        check getPackageDir(pkgsDir, "chronos-4.6.0") != ""
+
+        cdNewDir mainPkgPath:
+          writeFile("main.nimble", (nimbleFileTemplate % "0.1.0") &
+            "requires \"json_rpc >= 0.7.0\"\nrequires \"chronos >= 4.4.0\"\n")
+          let (output, exitCode) = execNimbleYes("install")
+          checkpoint output
+          check exitCode == QuitSuccess
+        check getPackageDir(pkgsDir, "chronos-4.4.0") != ""
+        check getPackageDir(pkgsDir, "json_rpc-0.9.0") != ""
 
   test "install <pkg> is not pinned to the version its cached clone sits on":
     # The version of an explicitly named package used to come from whatever tag
