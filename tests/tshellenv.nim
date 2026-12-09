@@ -37,6 +37,7 @@ suite "Shell env":
   test "Shell env":
     cd "shellenv":
       var (output, exitCode) = execCmdEx(nimblePath & " shellenv")
+      checkpoint output
       check exitCode == QuitSuccess
       # Filter to get only the PATH line (skip DEBUG output and warnings)
       when defined(windows):
