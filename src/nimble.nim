@@ -1436,6 +1436,7 @@ proc lock(options: var Options, nimBin: Option[string]) =
           getPkgInfo(solvedPkg.pkgName.extractFilePathFromURL(), options, nimBin, pikRequires)
         else:
           options.satResult.getPkgInfoFromSolved(solvedPkg, options)
+      let packageDir = pkgInfo.getNimbleFileDir()
       var vcsRevision = pkgInfo.metaData.vcsRevision
       
       # Only develop dependencies are working copies, and for those the live
@@ -1445,7 +1446,7 @@ proc lock(options: var Options, nimBin: Option[string]) =
       # `--localdeps`, the user's own project.
       if pkgInfo.isLink:
         try:
-          vcsRevision = getVcsRevision(pkgInfo.getRealDir())
+          vcsRevision = getVcsRevision(packageDir)
         except CatchableError:
           discard
       var lockUrl = pkgInfo.metaData.url
@@ -1479,22 +1480,21 @@ proc lock(options: var Options, nimBin: Option[string]) =
 
       # Develop/vendor (working-copy) dependencies carry neither a metadata URL
       # nor a checksum - those are only recorded for pkgs2 installs. Derive both
-      # from the working copy so the generated lock file stays usable instead of
-      # emitting entries with empty `url`/`checksums.sha1`.
+      # from the package root, matching downloaded packages even when srcDir
+      # selects a subdirectory containing only the sources.
       block:
-        let realDir = pkgInfo.getRealDir()
-        if (lockUrl == "" or lockChecksum == notSetSha1Hash) and realDir.dirExists():
+        if (lockUrl == "" or lockChecksum == notSetSha1Hash) and packageDir.dirExists():
           if lockUrl == "":
             try:
-              let remotes = getRemotesNames(realDir.Path)
+              let remotes = getRemotesNames(packageDir.Path)
               if remotes.len > 0:
                 let remote = if "origin" in remotes: "origin" else: remotes[0]
-                lockUrl = getRemoteFetchUrl(realDir.Path, remote)
+                lockUrl = getRemoteFetchUrl(packageDir.Path, remote)
             except CatchableError:
               discard
           if lockChecksum == notSetSha1Hash:
             try:
-              lockChecksum = calculateDirSha1Checksum(realDir)
+              lockChecksum = calculateDirSha1Checksum(packageDir)
             except CatchableError:
               discard
 
@@ -2003,6 +2003,9 @@ proc solvePkgs(rootPackage: PackageInfo, options: var Options, nimBin: var Optio
   options.satResult.solutionToFullInfo(options, nimBin)
   if rootPackage.hasLockFile(options) and not options.disableLockFile:
     options.satResult.solveLockFileDeps(pkgList, options, nimBin)
+    # `nimble dump`'s output is read by tools.
+    if options.action.typ != actionDump:
+      options.satResult.warnAboutLockChecksums()
 
   # # When installing nim itself globally, update rootPackage to point to the resolved nim location
   if rootPackage.basicInfo.name.isNim and resolvedNim.pkg.isSome:

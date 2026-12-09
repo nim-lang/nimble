@@ -326,6 +326,47 @@ requires "nim >= 1.5.1"
           check entry{"url"}.getStr.len > 0
           check entry{"checksums"}{"sha1"}.getStr.len > 0
 
+  test "a develop dependency with srcDir keeps its checksum when installed":
+    cleanUp()
+    withPkgListFile:
+      initNewNimblePackage(mainPkgOriginRepoPath, mainPkgRepoPath,
+                           @[dep1PkgName])
+      cdNewDir dep1PkgOriginRepoPath:
+        initRepo()
+        writeFile(dep1PkgNimbleFileName,
+                  nimbleFileTemplate & "srcDir = \"src\"\n")
+        createDir("src")
+        writeFile("src" / "dep1.nim", "const fromSrcDir* = true\n")
+        writeFile("README.md", "This file belongs to the package root.\n")
+        addFiles(dep1PkgNimbleFileName, "src" / "dep1.nim", "README.md")
+        commit("Add a source directory")
+      # Match locked downloads from the first checkout, including on Windows.
+      tryDoCmdEx("git clone -c core.autocrlf=false -- " &
+                 dep1PkgOriginRepoPath.quoteShell & " " & dep1PkgRepoPath.quoteShell)
+
+      cd mainPkgRepoPath:
+        require execNimble("develop", &"-a:{dep1PkgRepoPath}").exitCode == QuitSuccess
+        require execNimbleYes("lock").exitCode == QuitSuccess
+        let locked = parseFile(defaultLockFileName)["packages"][dep1PkgName]
+        let lockedChecksum = locked["checksums"]["sha1"].getStr
+        require lockedChecksum.len == 40
+
+        # Use the lock in a fresh install, without the develop dependency.
+        removeFile(developFileName)
+        for dir in toSeq(walkDirs(pkgsDir / (dep1PkgName & "-*"))):
+          removeDir(dir)
+        let (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        require exitCode == QuitSuccess
+        check "match the checksum in the lock file" notin output
+
+        let installed = toSeq(walkDirs(pkgsDir / (dep1PkgName & "-*")))
+        require installed.len == 1
+        check installed[0].endsWith("-" & lockedChecksum)
+        let moduleFile = installed[0] / "dep1.nim"
+        require fileExists(moduleFile)
+        check "const fromSrcDir* = true" in readFile(moduleFile)
+
   test "can generate overridden lock file":
     cleanUp()
     withPkgListFile:
@@ -562,6 +603,64 @@ requires "nim >= 1.5.1"
             installedLockedSource = fileExists(path / (dep1PkgName & ".nim"))
             break
         check installedLockedSource
+
+  proc writeDep1LockFile(checksum: string) =
+    ## A lock file with `dep1` at its origin's revision and the given checksum.
+    var revision: string
+    cd dep1PkgOriginRepoPath:
+      revision = getRepoRevision()
+    writeFile(defaultLockFileName, (%*{
+      "version": 2,
+      "packages": {
+        dep1PkgName: {
+          "version": "0.1.0",
+          "vcsRevision": revision,
+          "url": dep1PkgOriginRepoPath,
+          "downloadMethod": "git",
+          "dependencies": [],
+          "checksums": {"sha1": checksum}
+        }
+      },
+      "tasks": {}
+    }).pretty)
+
+  const otherChecksum = "0123456789abcdef0123456789abcdef01234567"
+
+  test "a download that doesn't match the lock file's checksum is reported":
+    cleanUp()
+    withPkgListFile:
+      initNewNimblePackage(mainPkgOriginRepoPath, mainPkgRepoPath,
+                           @[dep1PkgName])
+      initNewNimblePackage(dep1PkgOriginRepoPath, dep1PkgRepoPath)
+      cd mainPkgRepoPath:
+        writeDep1LockFile(otherChecksum)
+        let (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check &"{dep1PkgName} 0.1.0 from {dep1PkgOriginRepoPath} doesn't " &
+              "match the checksum in the lock file" in output
+        check "This will become an error in a future version." in output
+
+  test "an installed package that doesn't match the lock file's checksum is reported":
+    cleanUp()
+    withPkgListFile:
+      initNewNimblePackage(mainPkgOriginRepoPath, mainPkgRepoPath,
+                           @[dep1PkgName])
+      initNewNimblePackage(dep1PkgOriginRepoPath, dep1PkgRepoPath)
+      cd mainPkgRepoPath:
+        writeDep1LockFile($calculateDirSha1Checksum(dep1PkgOriginRepoPath))
+        var (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check "match the checksum in the lock file" notin output
+
+        writeDep1LockFile(otherChecksum)
+        (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check &"{dep1PkgName} 0.1.0 in " in output
+        check "doesn't match the checksum in the lock file" in output
+        check "This will become an error in a future version." in output
 
   # test "can update already existing lock file":
   #   cleanUp()
