@@ -154,6 +154,10 @@ suite "Package sources":
   test "a retained lock source takes precedence over a dependency's URL":
     setUp("goodlib >= 1.0.0")
     let app = project("app", ["goodlib >= 1.0.0", "leaf >= 1.0.0"])
+    # Locking stores sync state in the root project's VCS directory.
+    git(app, "init", "-q")
+    git(app, "add", "app.nimble")
+    git(app, "commit", "-q", "-m", "initial")
     require nimble(app, "lock").exitCode == QuitSuccess
     let pinned = parseFile(app / "nimble.lock")["packages"]["goodlib"]
 
