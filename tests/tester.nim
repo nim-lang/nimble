@@ -50,6 +50,7 @@ import tasynctools
 import tvcsarguments
 import tbuildinstall
 import tpublish
+import tpackagesources
 
 # The standalone PubGrub library. Its suite lives next to the library in
 # `pubgrub/tests/`, so that `pubgrub/` stays a package that can be lifted out

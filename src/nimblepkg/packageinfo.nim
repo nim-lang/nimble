@@ -281,7 +281,7 @@ proc findPackageEntry(pkg: string, options: Options, resPkg: var Package,
         return true
 
 proc getPackage*(pkg: string, options: Options, resPkg: var Package,
-                 ignorePackageCache = false): bool {.gcsafe, raises: [CatchableError].} =
+                 ignorePackageCache = false, warnRenamed = true): bool {.gcsafe, raises: [CatchableError].} =
   ## Searches any packages.json files defined in ``options.config.packageLists``
   ## Saves the found package into ``resPkg``.
   ##
@@ -289,15 +289,16 @@ proc getPackage*(pkg: string, options: Options, resPkg: var Package,
   ## convenience the proc returns a boolean specifying if the ``resPkg`` was
   ## successfully filled with good data.
   ##
-  ## Aliases are handled and resolved.
+  ## Aliases are handled and resolved, saying so when `warnRenamed`.
   if not findPackageEntry(pkg, options, resPkg, ignorePackageCache):
     return false
   # Names already seen: an alias leading back to one of them is a loop.
   var seen = @[resPkg.name]
   while resPkg.alias.len > 0:
     let alias = resPkg.alias
-    display("Warning:", "The $1 package has been renamed to $2" %
-            [resPkg.name, alias], Warning, HighPriority)
+    if warnRenamed:
+      display("Warning:", "The $1 package has been renamed to $2" %
+              [resPkg.name, alias], Warning, HighPriority)
     for name in seen:
       if cmpIgnoreStyle(name, alias) == 0:
         raise nimbleError("Alias loop in the package list: " &

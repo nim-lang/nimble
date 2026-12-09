@@ -149,6 +149,8 @@ type
     nimResolved*: NimResolved
     bootstrapNim*: BootstrapNim #The nim that we are going to use if we dont have a nim resolved yet and the declarative parser failed. Notice this is required to Atomic Parser fallback (not implemented)
     normalizedRequirements*: Table[string, string] #normalized -> old. Some packages are not published as nimble packages, we keep the url for installation.
+    urlRequiredBy*: Table[string, seq[string]]
+      ## A URL requirement -> the packages that have it, as "name version".
     pkgVersionTable*: Table[string, PackageVersions]
     gitErrors*: seq[string] # Git errors encountered during package discovery (could be network, auth, etc.)
     lockFileDeps*: Table[string, LockFileDep] # package name -> source information from the lock file
