@@ -326,6 +326,47 @@ requires "nim >= 1.5.1"
           check entry{"url"}.getStr.len > 0
           check entry{"checksums"}{"sha1"}.getStr.len > 0
 
+  test "a develop dependency with srcDir keeps its checksum when installed":
+    cleanUp()
+    withPkgListFile:
+      initNewNimblePackage(mainPkgOriginRepoPath, mainPkgRepoPath,
+                           @[dep1PkgName])
+      cdNewDir dep1PkgOriginRepoPath:
+        initRepo()
+        writeFile(dep1PkgNimbleFileName,
+                  nimbleFileTemplate & "srcDir = \"src\"\n")
+        createDir("src")
+        writeFile("src" / "dep1.nim", "const fromSrcDir* = true\n")
+        writeFile("README.md", "This file belongs to the package root.\n")
+        addFiles(dep1PkgNimbleFileName, "src" / "dep1.nim", "README.md")
+        commit("Add a source directory")
+      # Match locked downloads from the first checkout, including on Windows.
+      tryDoCmdEx("git clone -c core.autocrlf=false -- " &
+                 dep1PkgOriginRepoPath.quoteShell & " " & dep1PkgRepoPath.quoteShell)
+
+      cd mainPkgRepoPath:
+        require execNimble("develop", &"-a:{dep1PkgRepoPath}").exitCode == QuitSuccess
+        require execNimbleYes("lock").exitCode == QuitSuccess
+        let locked = parseFile(defaultLockFileName)["packages"][dep1PkgName]
+        let lockedChecksum = locked["checksums"]["sha1"].getStr
+        require lockedChecksum.len == 40
+
+        # Use the lock in a fresh install, without the develop dependency.
+        removeFile(developFileName)
+        for dir in toSeq(walkDirs(pkgsDir / (dep1PkgName & "-*"))):
+          removeDir(dir)
+        let (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        require exitCode == QuitSuccess
+        check "match the checksum in the lock file" notin output
+
+        let installed = toSeq(walkDirs(pkgsDir / (dep1PkgName & "-*")))
+        require installed.len == 1
+        check installed[0].endsWith("-" & lockedChecksum)
+        let moduleFile = installed[0] / "dep1.nim"
+        require fileExists(moduleFile)
+        check "const fromSrcDir* = true" in readFile(moduleFile)
+
   test "can generate overridden lock file":
     cleanUp()
     withPkgListFile:
