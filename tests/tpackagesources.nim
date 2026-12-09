@@ -24,7 +24,8 @@ suite "Package sources":
     other = "https://example.invalid/other/goodlib"
 
   proc git(dir: string, args: varargs[string]) =
-    let (output, code) = execCmdEx("git -C " & dir.quoteShell & " " & @args.join(" "))
+    let (output, code) = execCmdEx("git -c user.name=t -c user.email=t@t -C " &
+      dir.quoteShell & " " & @args.join(" "))
     doAssert code == 0, "git " & @args.join(" ") & " failed:\n" & output
 
   proc repo(path, name: string, versions: openArray[string], requires = "") =
@@ -72,14 +73,21 @@ suite "Package sources":
   proc nimble(dir: string, args: varargs[string]): tuple[output: string, exitCode: int] =
     let repos = base.replace('\\', '/') & "/repos/"
     let params = strip(getEnv("GIT_CONFIG_PARAMETERS") &
-      " 'url." & repos & ".insteadOf=https://example.invalid/'" &
-      " 'user.email=t@t' 'user.name=t'")
+      " 'url." & repos & ".insteadOf=https://example.invalid/'")
     # Run the way people do, without the `--global` that `execNimble` adds.
     var cmd = @[nimblePath, "--noColor", "--info", "-y", "--nimbleDir:" & nimbleDir] & @args
     withEnvVar("GIT_CONFIG_PARAMETERS", params):
       result = execCmdEx(cmd.mapIt(it.quoteShell).join(" "), workingDir = dir)
     checkpoint cmd.join(" ")
     checkpoint result.output
+
+  proc setInstalledSource(url: string) =
+    let files = toSeq(walkPattern(nimbleDir / "pkgs2" / "goodlib-*" / "nimblemeta.json"))
+    doAssert files.len > 0, "goodlib must be installed before changing its source"
+    for meta in files:
+      var json = parseFile(meta)
+      json["metaData"]["url"] = %url
+      writeFile(meta, $json)
 
   test "a dependency's URL requirement for a listed package's name is reported":
     setUp(other & " >= 1.0.0")
@@ -115,13 +123,57 @@ suite "Package sources":
     # package installed by name can keep that one.
     setUp(other & " >= 1.0.0")
     check nimble(project("app", ["goodlib >= 1.0.0"]), "install").exitCode == QuitSuccess
-    for meta in walkPattern(nimbleDir / "pkgs2" / "goodlib-*" / "nimblemeta.json"):
-      var json = parseFile(meta)
-      json["metaData"]["url"] = %(base.replace('\\', '/') & "/repos/good/goodlib")
-      writeFile(meta, $json)
+    setInstalledSource(base.replace('\\', '/') & "/repos/good/goodlib")
     let (output, exitCode) = nimble(project("other_app", ["goodlib >= 1.0.0"]), "install")
     check exitCode == QuitSuccess
     check "goodlib 1.1.0 in " notin output
+
+  test "SSH sources distinguish the listed repository from other repositories":
+    setUp("goodlib >= 1.0.0")
+    require nimble(project("app", ["goodlib >= 1.0.0"]), "install").exitCode == QuitSuccess
+    let app = project("other_app", ["goodlib >= 1.0.0"])
+    # Only HTTPS is rewritten by the fixture. The SSH URLs must compare by
+    # repository identity, without contacting an SSH server.
+    for (source, shouldWarn) in [
+        ("ssh://git@example.invalid/good/goodlib.git", false),
+        ("ssh://git@example.invalid:22/good/goodlib.git", false),
+        ("git@example.invalid:good/goodlib.git", false),
+        ("git@example.invalid:/good/goodlib.git", false),
+        ("example.invalid:good/goodlib.git", false),
+        ("git-user@example.invalid:good/goodlib.git", false),
+        ("ssh://git@example.invalid/other/goodlib.git", true),
+        ("git@example.invalid:other/goodlib.git", true),
+        ("ssh://git@another.invalid/good/goodlib.git", true),
+        ("ssh://git@example.invalid:2222/good/goodlib.git", true)]:
+      checkpoint source
+      setInstalledSource(source)
+      let (output, exitCode) = nimble(app, "install", "--offline")
+      check exitCode == QuitSuccess
+      check ("the package list has it at" in output) == shouldWarn
+
+  test "a retained lock source takes precedence over a dependency's URL":
+    setUp("goodlib >= 1.0.0")
+    let app = project("app", ["goodlib >= 1.0.0", "leaf >= 1.0.0"])
+    require nimble(app, "lock").exitCode == QuitSuccess
+    let pinned = parseFile(app / "nimble.lock")["packages"]["goodlib"]
+
+    # Updating leaf discovers its fork requirement, but goodlib keeps the
+    # root's pin. Remove the installed copy to exercise the download path.
+    repo("leaf/leaf", "leaf", ["1.1.0"], other & " >= 1.0.0")
+    let installed = toSeq(walkDirs(nimbleDir / "pkgs2" / "goodlib-*"))
+    require installed.len > 0
+    for dir in installed:
+      removeDir(dir)
+    let (output, exitCode) = nimble(app, "lock", "leaf", "--refresh")
+    require exitCode == QuitSuccess
+    check "the package list has it at" notin output
+    let locked = parseFile(app / "nimble.lock")["packages"]
+    check locked["leaf"]["version"].getStr == "1.1.0"
+    for field in ["version", "url", "vcsRevision"]:
+      check locked["goodlib"][field] == pinned[field]
+    let modules = toSeq(walkPattern(nimbleDir / "pkgs2" / "goodlib-*" / "goodlib.nim"))
+    require modules.len == 1
+    check "good/goodlib 1.1.0" in readFile(modules[0])
 
   test "installing a package whose repository has another name is reported":
     setUp(other & " >= 1.0.0")

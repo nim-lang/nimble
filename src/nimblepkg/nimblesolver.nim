@@ -5,7 +5,7 @@ import nimblesat, nimblepubgrub
 import lockfile, declarativeparser, sha1hashes
 
 import compat/[sequtils]
-import std/[tables, algorithm, sets, strutils, options, strformat, os]
+import std/[tables, algorithm, sets, strutils, options, strformat, os, uri]
 import chronos
 
 proc resolutionFailureMessage*(options: Options): string =
@@ -624,13 +624,41 @@ proc warnAboutOtherSources*(satResult: SATResult, options: Options) =
     ## Whether `a` and `b` name the same repository, as written or as git's
     ## `url.<base>.insteadOf` settings rewrite them: a package installed by
     ## name keeps the URL of its clone's remote, which is the rewritten one.
+    proc repoKey(url: string): string =
+      # For this diagnostic, SSH's login and scp-style separator do not
+      # distinguish a hosted repository from its HTTPS URL.
+      var repository = url
+      if "://" notin repository and repository.len > 0:
+        let at = repository.find('@')
+        var colon = repository.find(':')
+        let hostStart = if at >= 0 and at < colon: at + 1 else: 0
+        if repository[hostStart] == '[':
+          let bracket = repository.find(']', hostStart + 1)
+          colon = if bracket >= 0: repository.find(':', bracket + 1) else: -1
+        if colon > 0:
+          let authority = repository[0 ..< colon]
+          # A slash before the colon makes this a local path. Keep Windows
+          # drive letters local too, even when inspecting metadata on POSIX.
+          let drive = colon == 1 and repository[0] in Letters
+          if not drive and '/' notin authority and '\\' notin authority:
+            let path = repository[colon + 1 .. ^1]
+            repository = "ssh://" & authority &
+              (if path.startsWith('/'): path else: "/" & path)
+      var parsed = parseUri(repository)
+      if cmpIgnoreCase(parsed.scheme, "ssh") == 0:
+        parsed.username = ""
+        parsed.password = ""
+        if parsed.port == "22":
+          parsed.port = ""
+      $parsed
     proc gitUrl(url: string): string =
       if url notin rewritten:
         let (output, exitCode) = doCmdEx("git ls-remote --get-url -- " & url.quoteShell)
         rewritten[url] = if exitCode == QuitSuccess: output.strip else: url
       rewritten[url]
     let (repoA, repoB) = (getUrlData(a)[0], getUrlData(b)[0])
-    sameRepoUrl(repoA, repoB) or sameRepoUrl(repoA.gitUrl, repoB.gitUrl)
+    sameRepoUrl(repoA.repoKey, repoB.repoKey) or
+      sameRepoUrl(repoA.gitUrl.repoKey, repoB.gitUrl.repoKey)
   proc rootAsksFor(name, url: string): bool =
     for req in root.requires:
       if req.name.isUrl and sameRepo(req.name, url):
@@ -662,11 +690,13 @@ proc warnAboutOtherSources*(satResult: SATResult, options: Options) =
           break
     if installed.isSome and installed.get.source == psDevelop:
       continue
-    # Where it is installed from, or will be: a package not installed yet
-    # comes from its URL requirement when it has one, else from the lists.
+    # Match the installer's source precedence: the installed copy, then a
+    # retained lock entry, then a URL requirement, otherwise the package list.
     var source = ""
     if installed.isSome:
       source = installed.get.metaData.url
+    elif name in satResult.lockFileDeps and satResult.lockFileDeps[name].url.len > 0:
+      source = satResult.lockFileDeps[name].url
     else:
       for normalized, url in satResult.normalizedRequirements:
         if cmpIgnoreCase(normalized, name) == 0:
