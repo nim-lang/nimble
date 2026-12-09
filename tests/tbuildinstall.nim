@@ -38,6 +38,23 @@ suite "Build/Install refactor":
       # Check that .nimble file is installed
       check fileExists(installedDir / "pkgWithInstallDirs.nimble")
 
+  test "installDirs and installFiles named after the package are copied once (#608)":
+    # Without a srcDir, nimble adds the directory and the module named after
+    # the package to installDirs and installFiles. When the .nimble file
+    # already lists them, they were added a second time and every file in
+    # them was copied twice.
+    cd "buildInstall/sameNameDir":
+      let (output, exitCode) = execNimbleYes("--verbose", "install")
+      check exitCode == QuitSuccess
+
+      proc timesCopied(file: string): int =
+        for line in output.splitLines:
+          if "Copying" in line and line.endsWith(DirSep & file):
+            inc result
+
+      check timesCopied("sameNameDir" / "helper.nim") == 1
+      check timesCopied("sameNameDir.nim") == 1
+
   test "package with skipDirs does not install skipped directories":
     cd "buildInstall/pkgWithSkipDirs":
       let (_, exitCode) = execNimbleYes("install")
