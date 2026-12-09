@@ -4,7 +4,8 @@
 import std/[os, tables, options, strutils, sets, strformat, json, jsonutils]
 import chronos
 import version, packageinfotypes, download, packageinfo, packageparser, options,
-  sha1hashes, tools, downloadnim, cli, declarativeparser, common
+  sha1hashes, tools, downloadnim, cli, declarativeparser, common,
+  packagemetadatafile
 import compat/[sequtils]
 export declarativeparser
 
@@ -192,12 +193,35 @@ proc cachedVersions(name: string, options: Options): Option[seq[PackageMinimalIn
   except CatchableError:
     none(seq[PackageMinimalInfo])
 
+proc tagsFetched(repoDir: string, options: Options): bool =
+  ## Whether the download has every tag, not just the one it checks out.
+  try:
+    loadMetaData(repoDir, raiseIfNotFound = false, options).tagsFetched.get(false)
+  except CatchableError:
+    false
+
+proc recordTagsFetched(repoDir: string, options: Options) =
+  ## Records in the download's metadata that its tags are fetched. Downloading
+  ## it again writes new metadata, without it.
+  if not fileExists(repoDir / packageMetaDataFileName):
+    return  # Not a download.
+  try:
+    var metaData = loadMetaData(repoDir, raiseIfNotFound = true, options)
+    metaData.tagsFetched = some(true)
+    saveMetaData(metaData, repoDir, changeRoots = false)
+  except CatchableError:
+    discard  # Fetched again next time.
+
 proc cacheIsFresh(cached: seq[PackageMinimalInfo], gitRoot, repoDir: string,
                   downloadMethod: DownloadMethod, options: Options,
                   nimBin: Option[string]): Future[bool] {.async.} =
   {.cast(raises: [CatchableError]).}:
     ## Whether the cached versions are all there is to the clone: one for
     ## every tag it has, and one for its checkout.
+    # A download clones only the tag it checks out, which a cache holding
+    # just some of the versions covers too. Offline, the clone is all there is.
+    if not options.offline and not tagsFetched(repoDir, options):
+      return false
     var fresh = true
     try:
       let localTags = await getTagsListAsync(gitRoot, downloadMethod)
@@ -215,7 +239,7 @@ proc cacheIsFresh(cached: seq[PackageMinimalInfo], gitRoot, repoDir: string,
     except CatchableError:
       return false
 
-proc fetchTags(gitRoot, name: string, downloadMethod: DownloadMethod,
+proc fetchTags(gitRoot, repoDir, name: string, downloadMethod: DownloadMethod,
                options: Options, fetch: bool): Future[Option[OrderedTable[Version, string]]] {.async.} =
   {.cast(raises: [CatchableError]).}:
     ## The clone's tags, by version, after fetching them all when `fetch`
@@ -224,6 +248,7 @@ proc fetchTags(gitRoot, name: string, downloadMethod: DownloadMethod,
     try:
       if fetch and not options.offline:
         await gitFetchTagsAsync(gitRoot, downloadMethod, options)
+        recordTagsFetched(repoDir, options)
       return some((await getTagsListAsync(gitRoot, downloadMethod)).getVersionList())
     except ref NimbleGitError as e:
       options.satResult.gitErrors.add(&"Git error fetching tags for {name} (could be a network issue): {e.msg}")
@@ -313,7 +338,7 @@ proc getPackageMinimalVersionsFromRepo*(
         await cacheIsFresh(cached.get, gitRoot, repoDir, downloadMethod, options, nimBin):
       return cached.get
 
-    let tags = await fetchTags(gitRoot, name, downloadMethod, options, fetch = true)
+    let tags = await fetchTags(gitRoot, repoDir, name, downloadMethod, options, fetch = true)
     if tags.isNone:
       return
 
@@ -382,8 +407,11 @@ proc listPackageMinimalVersionsFromRepo*(
     # current as the cache: reading the cache doesn't fetch either. Only
     # some of its versions are cached when it was read this way, and fetching
     # whenever the cache doesn't cover the clone would fetch on every run.
-    let tags = await fetchTags(gitRoot, name, downloadMethod, options,
-                               fetch = cached.isNone)
+    # A new clone is fetched once all the same: it has only the tag it checks
+    # out.
+    let tags = await fetchTags(gitRoot, repoDir, name, downloadMethod, options,
+                               fetch = cached.isNone or
+                                 not tagsFetched(repoDir, options))
     if tags.isNone:
       return
 

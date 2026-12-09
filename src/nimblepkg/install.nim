@@ -344,6 +344,7 @@ proc installFromDirDownloadInfo(nimBin: Option[string], downloadDir: string,
 
       pkgInfo.myPath = nimbleFileDest
       pkgInfo.metaData.files = filesInstalled.toSeq
+      pkgInfo.metaData.tagsFetched = none(bool)  # About the download's clone.
       if pv.ver.kind == verSpecial:
         pkgInfo.metadata.specialVersions.incl pv.ver.spe
 
