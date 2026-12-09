@@ -179,28 +179,39 @@ template testRefresh*(body: untyped) =
   if fileExists(configFile):
     safeMoveFile(configFile, configBakFile)
 
-  # Ensure config dir exists
-  createDir(getConfigDir() / "nimble")
-
-  body
-
-  # Restore config
-  removeFile configFile
-  if fileExists(configBakFile):
-    safeMoveFile(configBakFile, configFile)
+  try:
+    createDir(getConfigDir() / "nimble")
+    body
+  finally:
+    removeFile configFile
+    if fileExists(configBakFile):
+      safeMoveFile(configBakFile, configFile)
 
 template usePackageListFile*(fileName: string, body: untyped) =
   testRefresh():
-    writeFile(configFile, """
-      [PackageList]
-      name = "local"
-      path = "$1"
-    """.unindent % (fileName).replace("\\", "\\\\"))
-    # --packageListOnly: these fixtures only want the package list swapped in.
-    # A plain `refresh` inside a package also fetches its dependency clones,
-    # which needs the project to resolve — several fixtures deliberately don't.
-    check execNimble(["refresh", "--packageListOnly"]).exitCode == QuitSuccess
-    body
+    # Override the default list: adding a list named "local" leaves the
+    # official URLs enabled, so even local fixtures depend on network access.
+    # Restore the shared cache too, so later tests do not inherit this fixture.
+    let cacheFile = installDir / "packages_official.json"
+    let hadCache = fileExists(cacheFile)
+    let cachedContent = if hadCache: readFile(cacheFile) else: ""
+    try:
+      writeFile(configFile, """
+        [PackageList]
+        name = "official"
+        path = "$1"
+      """.unindent % fileName.absolutePath().replace("\\", "\\\\"))
+      # --packageListOnly: these fixtures only want the package list swapped in.
+      # A plain `refresh` inside a package also fetches its dependency clones,
+      # which needs the project to resolve — several fixtures deliberately don't.
+      check execNimble(["refresh", "--packageListOnly"]).exitCode == QuitSuccess
+      body
+    finally:
+      if hadCache:
+        createDir(installDir)
+        writeFile(cacheFile, cachedContent)
+      else:
+        removeFile(cacheFile)
 
 template cleanFile*(fileName: string) =
   removeFile fileName
