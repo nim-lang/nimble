@@ -4,12 +4,91 @@
 {.used.}
 
 import unittest, os, strutils, strformat, json
+import std/[tables, tempfiles]
 import testscommon
 
 from nimblepkg/common import cd, cdNewDir
 from nimblepkg/tools import tryDoCmdEx
 from nimblepkg/packageinfotypes import DownloadMethod
 from nimblepkg/options import defaultLockFileName
+from nimblepkg/config import parseConfig
+
+type FixtureBodyError = object of CatchableError
+
+template withFixtureConfig(body: untyped) =
+  let configDir = tempfiles.createTempDir("nimble_fixture_config_", "")
+  let configEnv = when defined(windows): "APPDATA" else: "XDG_CONFIG_HOME"
+  let hadConfigEnv = existsEnv(configEnv)
+  let oldConfigEnv = getEnv(configEnv)
+  putEnv(configEnv, configDir)
+  try:
+    body
+  finally:
+    if hadConfigEnv: putEnv(configEnv, oldConfigEnv)
+    else: delEnv(configEnv)
+    removeDir(configDir)
+
+suite "package-list test fixtures":
+  test "config is restored after the fixture body raises":
+    for hadConfig in [false, true]:
+      withFixtureConfig:
+        let configPath = getConfigDir() / "nimble" / "nimble.ini"
+        let originalConfig = "# original config\n"
+        if hadConfig:
+          createDir(configPath.parentDir)
+          writeFile(configPath, originalConfig)
+
+        expect FixtureBodyError:
+          testRefresh():
+            writeFile(configFile, "# fixture config\n")
+            raise newException(FixtureBodyError, "fixture failed")
+
+        check fileExists(configPath) == hadConfig
+        if hadConfig:
+          check readFile(configPath) == originalConfig
+        check not fileExists(configPath & ".bak")
+
+  test "package-list fixtures use local sources and restore the registry cache":
+    withFixtureConfig:
+      let fixtureFile = getConfigDir() / "packages.json"
+      let fixtureContent = "[]\n"
+      writeFile(fixtureFile, fixtureContent)
+      let cacheFile = installDir / "packages_official.json"
+      let hadOriginalCache = fileExists(cacheFile)
+      let originalCache = if hadOriginalCache: readFile(cacheFile) else: ""
+      createDir(installDir)
+      try:
+        for hadCache in [false, true]:
+          for failBody in [false, true]:
+            checkpoint "hadCache=" & $hadCache & ", failBody=" & $failBody
+            let cachedContent = "[\n]\n"
+            if hadCache: writeFile(cacheFile, cachedContent)
+            else: removeFile(cacheFile)
+
+            var bodyRan = false
+            var bodyRaised = false
+            try:
+              usePackageListFile fixtureFile.relativePath(getCurrentDir()):
+                bodyRan = true
+                let config = parseConfig()
+                check config.packageLists.len == 1
+                for list in config.packageLists.values:
+                  check list.urls.len == 0
+                  check list.path == fixtureFile
+                check readFile(cacheFile) == fixtureContent
+                if failBody:
+                  raise newException(FixtureBodyError, "fixture failed")
+            except FixtureBodyError:
+              bodyRaised = true
+
+            check bodyRan
+            check bodyRaised == failBody
+            check fileExists(cacheFile) == hadCache
+            if hadCache:
+              check readFile(cacheFile) == cachedContent
+      finally:
+        if hadOriginalCache: writeFile(cacheFile, originalCache)
+        else: removeFile(cacheFile)
 
 suite "nimble refresh":
   test "can refresh with default urls":
