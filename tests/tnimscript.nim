@@ -219,7 +219,7 @@ dev:
     check leftOver == newSeq[string]()
 
   test "a package named like a .nimble field can be read":
-    # The NimScript made from `version.nimble` used to be the module `version`,
+    # The code of `version.nimble` used to be in the module `version`,
     # which `version = "0.1.0"` then found next to the field.
     let dir = getTempDir() / "tnimscriptfieldname"
     removeDir(dir)
@@ -238,3 +238,28 @@ license = "MIT"
         check exitCode == QuitSuccess
         check output.contains("name: \"" & name & "\"")
         check output.contains("version: \"0.1.0\"")
+
+  test "projectName() gives the package's name in modules the .nimble imports":
+    let dir = getTempDir() / "tnimscriptprojectname"
+    removeDir(dir)
+    defer: removeDir(dir)
+    # `nimblescript` and `version` check that the module nimble keeps the
+    # .nimble file's code in clashes neither with the package nor with a field.
+    for name in ["foo", "version", "nimblescript"]:
+      createDir(dir / name)
+      writeFile(dir / name / "build_helpers.nim",
+        "proc defaultBinary*(): string = projectName()\n")
+      writeFile(dir / name / name & ".nimble", """
+import ./build_helpers
+
+version = "0.1.0"
+author = "test"
+description = "Names its binary from a module it imports"
+license = "MIT"
+bin = @[defaultBinary()]
+""")
+      cd dir / name:
+        let (output, exitCode) = execNimble("dump")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check output.contains("bin: \"" & name.addFileExt(ExeExt) & "\"")
