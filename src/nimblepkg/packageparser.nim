@@ -269,11 +269,17 @@ proc inferInstallRules(pkgInfo: var PackageInfo, options: Options) =
   # the .nim files are in the root of the package. So we can explicitly select
   # them and prevent the installation of anything else. The user can always
   # override this with `installFiles`.
+  # A name the .nimble file already lists is not added again: every entry is
+  # walked when installing, so a repeated one copies its files twice (#608).
   if pkgInfo.srcDir == "":
-    if dirExists(pkgInfo.getRealDir() / pkgInfo.basicInfo.name):
-      pkgInfo.installDirs.add(pkgInfo.basicInfo.name)
-    if fileExists(pkgInfo.getRealDir() / pkgInfo.basicInfo.name.addFileExt("nim")):
-      pkgInfo.installFiles.add(pkgInfo.basicInfo.name.addFileExt("nim"))
+    let pkgDir = pkgInfo.basicInfo.name
+    if dirExists(pkgInfo.getRealDir() / pkgDir) and
+        pkgDir notin pkgInfo.installDirs:
+      pkgInfo.installDirs.add(pkgDir)
+    let pkgModule = pkgInfo.basicInfo.name.addFileExt("nim")
+    if fileExists(pkgInfo.getRealDir() / pkgModule) and
+        pkgModule notin pkgInfo.installFiles:
+      pkgInfo.installFiles.add(pkgModule)
 
 proc readPackageInfo(pkgInfo: var PackageInfo, nf: NimbleFile, options: Options, nimBin: Option[string], onlyMinimalInfo=false, useCache=true) =
   ## Reads package info from the specified Nimble file.
