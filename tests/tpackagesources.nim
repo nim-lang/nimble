@@ -82,9 +82,11 @@ suite "Package sources":
     checkpoint result.output
 
   proc setInstalledSource(url: string) =
-    let files = toSeq(walkPattern(nimbleDir / "pkgs2" / "goodlib-*" / "nimblemeta.json"))
-    doAssert files.len > 0, "goodlib must be installed before changing its source"
-    for meta in files:
+    # Windows only expands wildcards in the final path component.
+    let dirs = toSeq(walkDirs(nimbleDir / "pkgs2" / "goodlib-*"))
+    doAssert dirs.len > 0, "goodlib must be installed before changing its source"
+    for dir in dirs:
+      let meta = dir / "nimblemeta.json"
       var json = parseFile(meta)
       json["metaData"]["url"] = %url
       writeFile(meta, $json)
@@ -175,9 +177,11 @@ suite "Package sources":
     check locked["leaf"]["version"].getStr == "1.1.0"
     for field in ["version", "url", "vcsRevision"]:
       check locked["goodlib"][field] == pinned[field]
-    let modules = toSeq(walkPattern(nimbleDir / "pkgs2" / "goodlib-*" / "goodlib.nim"))
-    require modules.len == 1
-    check "good/goodlib 1.1.0" in readFile(modules[0])
+    let reinstalled = toSeq(walkDirs(nimbleDir / "pkgs2" / "goodlib-*"))
+    require reinstalled.len == 1
+    let moduleFile = reinstalled[0] / "goodlib.nim"
+    require fileExists(moduleFile)
+    check "good/goodlib 1.1.0" in readFile(moduleFile)
 
   test "installing a package whose repository has another name is reported":
     setUp(other & " >= 1.0.0")
