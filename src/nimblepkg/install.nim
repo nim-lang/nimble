@@ -6,7 +6,7 @@ import chronos
 import nimblesolver, packageinfotypes, options, version, declarativeparser, packageinfo, common,
   cli, tools, nimscriptexecutor, packagemetadatafile,
   displaymessages, reversedeps, developfile, urls, download, sha1hashes,
-  versiondiscovery, nimresolution, build
+  versiondiscovery, nimresolution, build, checksums
 
 type PkgDownloadEntry = object
   name: string 
@@ -520,6 +520,10 @@ proc installEntry(entry: PkgDownloadEntry, satResult: var SATResult,
       installedPkgInfo = getPackageFromFileUrl(dlInfo.url, options, nimBin = nimBin).toRequiresInfo(options, nimBin = nimBin)
     else:
       let tempPkgInfo = getPkgInfo(downloadDir, options, nimBin = nimBin)
+      if entry.lockFileDep.isSome:
+        let locked = entry.lockFileDep.get
+        warnIfNotLocked(&"{entry.name} {locked.version} from {dlInfo.url}",
+                        tempPkgInfo.basicInfo.checksum, locked.checksums.sha1)
       let oldPkg = packageExists(nimBin, tempPkgInfo, options)
       installedPkgInfo = installFromDirDownloadInfo(nimBin, downloadDir, dlInfo.url, entry.pv, options).toRequiresInfo(options, nimBin = nimBin)
       wasNewlyInstalled = oldPkg.isNone

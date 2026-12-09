@@ -563,6 +563,64 @@ requires "nim >= 1.5.1"
             break
         check installedLockedSource
 
+  proc writeDep1LockFile(checksum: string) =
+    ## A lock file with `dep1` at its origin's revision and the given checksum.
+    var revision: string
+    cd dep1PkgOriginRepoPath:
+      revision = getRepoRevision()
+    writeFile(defaultLockFileName, (%*{
+      "version": 2,
+      "packages": {
+        dep1PkgName: {
+          "version": "0.1.0",
+          "vcsRevision": revision,
+          "url": dep1PkgOriginRepoPath,
+          "downloadMethod": "git",
+          "dependencies": [],
+          "checksums": {"sha1": checksum}
+        }
+      },
+      "tasks": {}
+    }).pretty)
+
+  const otherChecksum = "0123456789abcdef0123456789abcdef01234567"
+
+  test "a download that doesn't match the lock file's checksum is reported":
+    cleanUp()
+    withPkgListFile:
+      initNewNimblePackage(mainPkgOriginRepoPath, mainPkgRepoPath,
+                           @[dep1PkgName])
+      initNewNimblePackage(dep1PkgOriginRepoPath, dep1PkgRepoPath)
+      cd mainPkgRepoPath:
+        writeDep1LockFile(otherChecksum)
+        let (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check &"{dep1PkgName} 0.1.0 from {dep1PkgOriginRepoPath} doesn't " &
+              "match the checksum in the lock file" in output
+        check "This will become an error in a future version." in output
+
+  test "an installed package that doesn't match the lock file's checksum is reported":
+    cleanUp()
+    withPkgListFile:
+      initNewNimblePackage(mainPkgOriginRepoPath, mainPkgRepoPath,
+                           @[dep1PkgName])
+      initNewNimblePackage(dep1PkgOriginRepoPath, dep1PkgRepoPath)
+      cd mainPkgRepoPath:
+        writeDep1LockFile($calculateDirSha1Checksum(dep1PkgOriginRepoPath))
+        var (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check "match the checksum in the lock file" notin output
+
+        writeDep1LockFile(otherChecksum)
+        (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check &"{dep1PkgName} 0.1.0 in " in output
+        check "doesn't match the checksum in the lock file" in output
+        check "This will become an error in a future version." in output
+
   # test "can update already existing lock file":
   #   cleanUp()
   #   withPkgListFile:

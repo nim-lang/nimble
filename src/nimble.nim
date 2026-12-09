@@ -2003,6 +2003,9 @@ proc solvePkgs(rootPackage: PackageInfo, options: var Options, nimBin: var Optio
   options.satResult.solutionToFullInfo(options, nimBin)
   if rootPackage.hasLockFile(options) and not options.disableLockFile:
     options.satResult.solveLockFileDeps(pkgList, options, nimBin)
+    # `nimble dump`'s output is read by tools.
+    if options.action.typ != actionDump:
+      options.satResult.warnAboutLockChecksums()
 
   # # When installing nim itself globally, update rootPackage to point to the resolved nim location
   if rootPackage.basicInfo.name.isNim and resolvedNim.pkg.isSome:

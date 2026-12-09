@@ -2,7 +2,7 @@ import version, packageinfotypes, packageinfo, options, tools, cli, common, urls
 import versiondiscovery
 from download import getUrlData
 import nimblesat, nimblepubgrub
-import lockfile, declarativeparser, sha1hashes
+import lockfile, declarativeparser, sha1hashes, checksums
 
 import compat/[sequtils]
 import std/[tables, algorithm, sets, strutils, options, strformat, os, uri]
@@ -1345,6 +1345,17 @@ proc solveLockFileDeps*(satResult: var SATResult, pkgList: seq[PackageInfo], opt
         satResult.pkgs.incl(depInfo.get)
       else:
         satResult.pkgsToInstall.add((name, dep.version))
+
+proc warnAboutLockChecksums*(satResult: SATResult) =
+  ## Warns when an installed copy used for a locked package has another
+  ## checksum than the lock file.
+  for pkg in satResult.pkgs:
+    if not pkg.isInstalled or pkg.basicInfo.name.isNim:
+      continue
+    for name, dep in satResult.lockFileDeps:
+      if cmpIgnoreCase(name, pkg.basicInfo.name) == 0:
+        warnIfNotLocked(&"{name} {dep.version} in {pkg.getNimbleFileDir}",
+                        pkg.basicInfo.checksum, dep.checksums.sha1)
 
 proc solutionToFullInfo*(satResult: SATResult, options: var Options, nimBin: Option[string]) {.instrument.} =
   if satResult.rootPackage.infoKind != pikFull and not satResult.rootPackage.basicInfo.name.isNim:
