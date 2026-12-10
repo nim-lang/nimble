@@ -115,7 +115,14 @@ proc getNimsFile(scriptName: string, options: Options): string =
     # .nims and .ini caching
     shash = $(scriptName & $nimbleLastModified).hash().abs()
     prjCacheDir = cacheDir / scriptName.splitFile().name & "_" & shash
+    # Named after the package, as `projectName()` gives this file's name, also
+    # in the modules the .nimble file imports.
     nimsFile = prjCacheDir / scriptName.extractFilename().changeFileExt("nims")
+    # The .nimble file's code goes in a module of its own: in the module
+    # `version` (from `version.nimble`), `version = "0.1.0"` would also find
+    # the module, and so would `author` and the other fields. The module has a
+    # dir of its own, so that a package named `nimblescript` can't clash.
+    scriptModule = prjCacheDir / "nimblescript" / "nimblescript.nim"
     iniFile = nimsFile.changeFileExt("ini")
 
   # Create nimscriptapi.nim unique to this version of nimble
@@ -124,20 +131,26 @@ proc getNimsFile(scriptName: string, options: Options): string =
     writeFile(nimscriptApiFile, nimscriptApi)
 
   # Create .nims file contents
-  if not fileExists(nimsFile):
-    createDir(nimsFile.parentDir())
-    writeFile(nimsFile, """
+  if not fileExists(nimsFile) or not fileExists(scriptModule):
+    createDir(scriptModule.parentDir())
+    writeFile(scriptModule, """
 import system except getCommand, setCommand, switch, `--`, thisDir,
   packageName, version, author, description, license, srcDir, binDir, backend,
   skipDirs, skipFiles, skipExt, installDirs, installFiles, installExt, bin, foreignDeps,
-  requires, requiresData, task, packageName
+  requires, requiresData, task, packageName, isMainModule
 
 import strutils
 import "$1"
+
+# The .nimble file's code is no longer in the main module, but as before,
+# `isMainModule` is true in it.
+const isMainModule = true
+
 include "$2"
 
 onExit()
 """ % [nimscriptApiFile.replace("\\", "/"), scriptName.replace("\\", "/")])
+    writeFile(nimsFile, "import \"nimblescript/nimblescript\"\n")
     discard tryRemoveFile(iniFile)
 
   result = nimsFile
