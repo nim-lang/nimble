@@ -8,7 +8,7 @@ import std/options as stdoptions
 import std/tempfiles
 import hashes, os, strutils, tables, times
 import compat/json
-import common, options, cli
+import common, options, cli, tools
 import compat/osproc
 
 type
@@ -39,10 +39,16 @@ proc writeExecutionOutput(data: string) =
   # Nimble files.
   display("Info", data)
 
-proc getNimblecache(options: Options): string =
+proc getNimblecache(scriptName: string, options: Options): string =
   ## Where the NimScript made from .nimble files is kept: in the global nimble
-  ## dir, like `buildtemp`, so never inside a project.
-  expandTilde(options.config.nimbleDir).absolutePath() / "nimblecache"
+  ## dir, like `buildtemp`, so never inside a project. That of a .nimble file in
+  ## nimble's own temp dir (a copy made to read it) is kept in that dir, so it
+  ## goes when the dir does.
+  let tempDir = existingNimbleTempDir()
+  if tempDir.len > 0 and scriptName.isSubdirOf(tempDir):
+    tempDir / "nimblecache"
+  else:
+    expandTilde(options.config.nimbleDir).absolutePath() / "nimblecache"
 
 proc execNimscript(nimBin: Option[string],
   nimbleFile, nimsFile, actionName: string, options: Options, isHook: bool
@@ -106,7 +112,7 @@ proc getNimsFile(scriptName: string, options: Options): string =
     scriptName = scriptName.absolutePath()
 
     nimbleLastModified = getAppFilename().getLastModificationTime()
-    cacheDir = getNimblecache(options)
+    cacheDir = getNimblecache(scriptName, options)
 
     # nimscriptapi.nim caching
     nhash = $($nimbleLastModified).hash().abs()
