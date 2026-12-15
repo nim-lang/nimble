@@ -142,10 +142,6 @@ import system except getCommand, setCommand, switch, `--`, thisDir,
 import strutils
 import "$1"
 
-# The .nimble file's code is no longer in the main module, but as before,
-# `isMainModule` is true in it.
-const isMainModule = true
-
 include "$2"
 
 onExit()

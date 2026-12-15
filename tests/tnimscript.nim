@@ -263,3 +263,37 @@ bin = @[defaultBinary()]
         checkpoint output
         check exitCode == QuitSuccess
         check output.contains("bin: \"" & name.addFileExt(ExeExt) & "\"")
+
+  test "isMainModule is true in the .nimble and the .nimble can declare it":
+    # Nim's own nim.nimble includes lib/system/compilation.nim, which declares
+    # `isMainModule` next to the version numbers.
+    let dir = getTempDir() / "tnimscriptismainmodule"
+    removeDir(dir)
+    defer: removeDir(dir)
+    createDir(dir / "usesit")
+    writeFile(dir / "usesit" / "usesit.nimble", """
+version = "0.1.0"
+author = "test"
+description = (when isMainModule: "main" else: "not main")
+license = "MIT"
+""")
+    createDir(dir / "declaresit")
+    writeFile(dir / "declaresit" / "consts.nim",
+      "const isMainModule* = false\n")
+    writeFile(dir / "declaresit" / "declaresit.nimble", """
+include "consts.nim"
+version = "0.1.0"
+author = "test"
+description = "Declares isMainModule"
+license = "MIT"
+""")
+    cd dir / "usesit":
+      let (output, exitCode) = execNimble("dump")
+      checkpoint output
+      check exitCode == QuitSuccess
+      check output.contains("desc: \"main\"")
+    cd dir / "declaresit":
+      let (output, exitCode) = execNimble("dump")
+      checkpoint output
+      check exitCode == QuitSuccess
+      check output.contains("version: \"0.1.0\"")
