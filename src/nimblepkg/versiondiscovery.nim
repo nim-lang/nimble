@@ -680,7 +680,7 @@ proc getMinimalFromPreferred*(pv: PkgTuple, getMinimalPackage: GetPackageMinimal
       if result.len == 0:
         raise e
 
-proc expandActiveFeatures(pkgMin: var PackageMinimalInfo, versions: Table[string, PackageVersions]) =
+proc expandActiveFeatures*(pkgMin: var PackageMinimalInfo) =
   ## If the package has globally active features, expand them into its requires.
   for featureStr in getGloballyActiveFeatures():
     let parts = featureStr.split(".")
@@ -727,7 +727,7 @@ proc discoverRequirement*(pv: PkgTuple, getMinimalPackage: GetPackageMinimal,
     try:
       var pkgMins = await getMinimalFromPreferred(pv, getMinimalPackage, preferredPackages, options, nimBin)
       for pkgMin in pkgMins.mitems:
-        expandActiveFeatures(pkgMin, result[])
+        expandActiveFeatures(pkgMin)
       result[].addDiscovered(pv, pkgMins)
       if pv.name.isUrl and pkgMins.len > 0:
         result[pv.name] = PackageVersions(pkgName: pv.name, versions: pkgMins)
@@ -767,7 +767,7 @@ proc readUnreadVersions*(versions: seq[PackageMinimalInfo], options: Options,
         cache.mgetOrPut(normalizePackageName(name), @[]).addUnique found.get
         cached = true
         found.get.url = versions[i].url
-        expandActiveFeatures(found.get, initTable[string, PackageVersions]())
+        expandActiveFeatures(found.get)
       result.add found
     if cached:
       writeTaggedVersionsCache(cache, options)
@@ -795,7 +795,7 @@ proc processRequirements*(pv: PkgTuple, visitedParam: HashSet[PkgTuple], getMini
 
       # Expand any globally active features into package requires
       for pkgMin in pkgMins.mitems:
-        expandActiveFeatures(pkgMin, result[])
+        expandActiveFeatures(pkgMin)
 
       # Collect all unique requirements from all package versions.
       # Special versions (like #head) are kept separately even if the same
