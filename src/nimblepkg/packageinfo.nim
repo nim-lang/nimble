@@ -241,8 +241,23 @@ proc fetchList*(list: PackageList, options: Options) {.async.} =
   if copyFromPath.len > 0:
     let listFile = packageListFile(list.name, options)
     copyFile(copyFromPath, listFile)
+    # The list's age is the time since this refresh (`packageListsAreStale`),
+    # not that of a local list it was copied from.
+    setLastModificationTime(listFile, getTime())
     # Whatever was read from the old file is out of date now.
     getGPackageJson().del(listFile)
+
+const packageListMaxAge* = initDuration(hours = 1)
+  ## How long after a refresh a package missing from the package lists is
+  ## taken to be missing, rather than registered since.
+
+proc packageListsAreStale*(options: Options): bool =
+  ## Whether a package list was refreshed more than `packageListMaxAge` ago.
+  for _, list in options.config.packageLists:
+    let file = packageListFile(list.name, options)
+    if fileExists(file) and
+        getTime() - getLastModificationTime(file) > packageListMaxAge:
+      return true
 
 proc readPackageList(name: string, options: Options, ignorePackageCache = false): Future[JsonNode] {.async.} =
   # If packages.json is not present ask the user if they want to download it.
