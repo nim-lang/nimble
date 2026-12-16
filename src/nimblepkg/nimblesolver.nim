@@ -484,7 +484,12 @@ proc solveLocalPackages(root: PackageMinimalInfo, pkgList: seq[PackageInfo], opt
   localTable[root.name] = PackageVersions(pkgName: root.name, versions: @[root])
   let rootPkgName = root.name.toLowerAscii()
   let nonRootPkgs = pkgList.filterIt(it.basicInfo.name.toLowerAscii() != rootPkgName)
-  localTable.fillPackageTableFromPreferred(nonRootPkgs.mapIt(it.getMinimalInfo(options)))
+  var installed = nonRootPkgs.mapIt(it.getMinimalInfo(options))
+  # As discovery does: an installed package's requirements are only those of
+  # its nimble file, without the features required of it (`pkg[feature]`).
+  for pkg in installed.mitems:
+    pkg.expandActiveFeatures()
+  localTable.fillPackageTableFromPreferred(installed)
   var localOutput = ""
   let localSolved = localTable.getSolvedPackages(localOutput, options, preferred)
   if localSolved.len == 0:
