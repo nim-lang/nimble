@@ -841,3 +841,68 @@ suite "Reusing cached downloads":
     let range = parseVersionRange(">= 0.1.0")
     check localSourceRepo(second, range, options, notSetSha1Hash).len > 0
     check localSourceRepo(first, range, options, notSetSha1Hash) == ""
+
+proc makeVmTaggedRepo(base, pkgName: string) =
+  ## A repo in `base / "work"` whose tag v0.1.0 has a nimble file only the VM
+  ## parser reads (its `requires` is in a `when`). The checkout is a later,
+  ## plain one, so only the tag needs the VM.
+  makeTaggedRepo(base / "remote", pkgName, @[
+    ("v0.1.0", nimbleContent("0.1.0") & "when true:\n  requires \"dep >= 0.1.0\"\n"),
+  ])
+  writeFile(base / "remote" / (pkgName & ".nimble"), nimbleContent("0.2.0"))
+  runGit(base / "remote", "commit -am untagged")
+  cloneLocalRepo(base / "remote", base / "work")
+
+proc nimblecacheEntries(): seq[string] =
+  ## What the nimble dir keeps of the NimScript made from nimble files.
+  let options = initOptions()
+  let dir = expandTilde(options.config.nimbleDir).absolutePath() / "nimblecache"
+  toSeq(walkDir(dir, relative = true)).mapIt(it.path).sorted
+
+suite "Tags read with the VM parser":
+  test "a tag whose nimble file only the VM parser reads is discovered":
+    let base = createTempDir("nimble_vm_tag_", "")
+    defer: removeDir(base)
+    makeVmTaggedRepo(base, "vmlib")
+    let versions = discoverVersions(base / "work", "vmlib >= 0.1.0", base / "cache")
+    let tagged = versions.filterIt(it.version == newVersion("0.1.0"))
+    check tagged.len == 1
+    if tagged.len == 1:
+      check tagged[0].name == "vmlib"
+      check tagged[0].requires.anyIt(it.name == "dep" and
+        it.ver.kind == verEqLater and it.ver.ver == newVersion("0.1.0"))
+
+  test "a tag whose nimble file only the VM parser reads is read when it is tried":
+    # PubGrub lists it unread, like any other tag, and reads it only if its
+    # search tries that version.
+    let base = createTempDir("nimble_vm_tag_", "")
+    defer: removeDir(base)
+    makeVmTaggedRepo(base, "vmlazy")
+    var options = initOptions()
+    options.nimBin = some options.makeNimBin("nim")
+    options.pkgCachePath = base / "cache"
+    let listed = waitFor listPackageMinimalVersionsFromRepo(base / "work",
+      parseRequires("vmlazy >= 0.1.0"), DownloadMethod.git, options, nimBin = nimBin)
+    check listed.unread.mapIt($it.version) == @["0.1.0"]
+    let read = waitFor readUnreadVersions(listed.unread, options, nimBin)
+    check read.len == 1 and read[0].isSome
+    if read.len == 1 and read[0].isSome:
+      check read[0].get.requires.anyIt(it.name == "dep" and
+        it.ver.kind == verEqLater and it.ver.ver == newVersion("0.1.0"))
+
+  test "reading a tag with the VM parser leaves the temp dir and the nimble dir as they were":
+    let base = createTempDir("nimble_vm_tag_", "")
+    defer: removeDir(base)
+    makeVmTaggedRepo(base, "vmtemp")
+    # A file already where nimble used to write the tag's nimble file to.
+    let tmp = base / "tmp"
+    let existing = tmp / "vmtemp_v0.1.0.nimble"
+    createDir(tmp)
+    writeFile(existing, "kept")
+    let cached = nimblecacheEntries()
+    var versions: seq[PackageMinimalInfo]
+    withTempDir(tmp):
+      versions = discoverVersions(base / "work", "vmtemp >= 0.1.0", base / "cache")
+    check newVersion("0.1.0") in versions.mapIt(it.version)
+    check fileExists(existing) and readFile(existing) == "kept"
+    check nimblecacheEntries() == cached

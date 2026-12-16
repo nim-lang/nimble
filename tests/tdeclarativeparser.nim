@@ -1,7 +1,7 @@
 {.used.}
 import unittest
 import testscommon
-import std/[options, tables, sequtils, os, strutils, sets]
+import std/[options, tables, sequtils, os, strutils, sets, tempfiles]
 import chronos
 import
   nimblepkg/[packageinfotypes, packageinfo, version, options, config, declarativeparser, versiondiscovery, cli, common, packageparser]
@@ -757,6 +757,43 @@ suite "fileHasStateModifyingOps":
 
   test "should return false for simple library package":
     check fileHasStateModifyingOps("buildInstall/pkgNoBinary/pkgNoBinary.nimble") == false
+
+proc nimblecacheEntries(): HashSet[string] =
+  ## What the nimble dir keeps of the NimScript made from nimble files.
+  let options = initOptions()
+  let dir = expandTilde(options.config.nimbleDir).absolutePath() / "nimblecache"
+  toSeq(walkDir(dir, relative = true)).mapIt(it.path).toHashSet
+
+suite "VM parser on a copy of a cached package":
+  test "the copy is made in a directory of nimble's own and keeps no NimScript in the nimble dir":
+    let base = createTempDir("nimble_vm_copy_", "")
+    defer: removeDir(base)
+    var options = initOptions()
+    options.nimBin = some options.makeNimBin("nim")
+    options.pkgCachePath = base / "pkgcache"
+    # A nimble file with a state-modifying op and a `requires` only the VM reads.
+    let pkgDir = options.pkgCachePath / "vmcopy"
+    createDir(pkgDir)
+    writeFile(pkgDir / "vmcopy.nimble", """
+version = "0.1.0"
+author = "test"
+description = "test"
+license = "MIT"
+mkDir "generated"
+when true:
+  requires "dep >= 0.1.0"
+""")
+    # A file already where nimble used to make its temp dir.
+    let tmp = base / "tmp"
+    createDir(tmp)
+    writeFile(tmp / ("nimble_" & $getCurrentProcessId()), "")
+    let cached = nimblecacheEntries()
+    var pkgInfo: PackageInfo
+    withTempDir(tmp):
+      pkgInfo = getPkgInfo(pkgDir, options, some("nim"), pikRequires)
+    check pkgInfo.requires.anyIt(it.name == "dep")
+    check not dirExists(pkgDir / "generated")
+    check nimblecacheEntries() == cached
 
 suite "hasSideEffects":
   test "should return false for simple nimble file":

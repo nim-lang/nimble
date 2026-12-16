@@ -1,7 +1,7 @@
 # Copyright (C) the Nimble contributors. All rights reserved.
 # BSD License. Look at license.txt for more info.
 
-import std/[os, tables, options, strutils, sets, strformat, json, jsonutils]
+import std/[os, tables, options, strutils, sets, strformat, json, jsonutils, tempfiles]
 import chronos
 import version, packageinfotypes, download, packageinfo, packageparser, options,
   sha1hashes, tools, downloadnim, cli, declarativeparser, common,
@@ -306,16 +306,19 @@ proc readTaggedVersion(gitRoot, subdirPath, name: string, ver: Version,
       let minimalInfo = getMinimalInfoFromContent(nimbleContent, name, ver, url = "", options)
       if minimalInfo.isSome:
         return minimalInfo
-      # Fall back to temp file + VM parser for complex nimble files
-      let tempNimbleFile = getTempDir() / &"{name}_{tag}.nimble"
+      # Fall back to the VM parser on a copy of the nimble file, in a directory
+      # of its own. The copy keeps the file's name, as the package name comes
+      # from it.
+      let tempDir = createTempDir("tag_", "", getNimbleTempDir())
       try:
+        let tempNimbleFile = tempDir / nimbleFilePath.extractFilename
         writeFile(tempNimbleFile, nimbleContent)
         let pkgInfo = getPkgInfoFromFile(nimBin, tempNimbleFile, options, useCache=false)
         return some(pkgInfo.getMinimalInfo(options))
       finally:
         try:
-          removeFile(tempNimbleFile)
-        except: discard
+          removeDir(tempDir)
+        except CatchableError: discard
     except CatchableError as e:
       displayInfo(&"Error reading tag {tag} for {name}: {e.msg}", LowPriority)
 

@@ -236,6 +236,24 @@ template cdCleanDir*(dirName: string, body: untyped) =
   cd dirName:
     body
 
+template withEnv*(vars: openArray[(string, string)], body: untyped) =
+  ## Runs `body` with the environment variables `vars` set, then puts them back.
+  var previous: seq[(string, string, bool)]
+  for (name, value) in vars:
+    previous.add (name, getEnv(name), existsEnv(name))
+    putEnv(name, value)
+  try:
+    body
+  finally:
+    for (name, value, existed) in previous:
+      if existed: putEnv(name, value)
+      else: delEnv(name)
+
+template withTempDir*(dir: string, body: untyped) =
+  ## Runs `body` with `dir` as the temp dir (`getTempDir()`), on every platform.
+  withEnv({"TMPDIR": dir, "TMP": dir, "TEMP": dir}):
+    body
+
 proc filesList(filesNames: seq[string]): string =
   for fileName in filesNames:
     result.addQuoted fileName

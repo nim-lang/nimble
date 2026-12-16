@@ -3,6 +3,7 @@
 #
 # Various miscellaneous utility functions reside here.
 import std/options as stdoptions
+import std/tempfiles
 import compat/pegs, strutils, os, uri, sets, json, parseutils, strformat,
        sequtils, macros, times
 
@@ -246,28 +247,23 @@ proc contains*(j: JsonNode, elem: tuple[key: string, val: JsonNode]): bool =
     if key == elem.key and val == elem.val:
       return true
 
-proc getNimbleTempDir*(): string =
-  ## Returns a path to a temporary directory.
-  ##
-  ## The returned path will be the same for the duration of the process but
-  ## different for different runs of it. You have to make sure to create it
-  ## first. In release builds the directory will be removed when nimble finishes
-  ## its work.
-  result = getTempDir() / "nimble_" & $getCurrentProcessId()
+var nimbleTempDir {.threadvar.}: string
 
-proc getNimbleUserTempDir*(): string =
-  ## Returns a path to a temporary directory.
-  ##
-  ## The returned path will be the same for the duration of the process but
-  ## different for different runs of it. You have to make sure to create it
-  ## first. In release builds the directory will be removed when nimble finishes
-  ## its work.
-  var tmpdir: string
-  if existsEnv("TMPDIR") and existsEnv("USER"):
-    tmpdir = joinPath(getEnv("TMPDIR"), getEnv("USER"))
-  else:
-    tmpdir = getTempDir()
-  return tmpdir
+proc getNimbleTempDir*(): string =
+  ## The directory for this process's temporary files. It is made on first use,
+  ## under a random name, for the current user only, and stays the same for the
+  ## rest of the process. Nimble removes it when it finishes (see
+  ## `existingNimbleTempDir`), unless debugging.
+  if nimbleTempDir.len == 0 or not dirExists(nimbleTempDir):
+    nimbleTempDir = createTempDir("nimble_", "")
+    when not defined(windows):
+      setFilePermissions(nimbleTempDir, {fpUserRead, fpUserWrite, fpUserExec})
+  nimbleTempDir
+
+proc existingNimbleTempDir*(): string =
+  ## The directory `getNimbleTempDir` made, or "" if it made none. Unlike
+  ## `getNimbleTempDir`, it never makes one.
+  nimbleTempDir
 
 proc isEmptyDir*(dir: string): bool =
   toSeq(walkDirRec(dir)).len == 0
@@ -515,3 +511,17 @@ when isMainModule:
          "b12e18db49fc60df117e5d8a289c4c2050a272dd") ==
         ("package", newVersion(""),
          "b12e18db49fc60df117e5d8a289c4c2050a272dd".initSha1Hash)
+
+  suite "getNimbleTempDir":
+    test "is a new directory only the current user can use, kept for the process":
+      # A directory already where nimble used to keep its temp files isn't used.
+      let previous = getTempDir() / ("nimble_" & $getCurrentProcessId())
+      createDir(previous)
+      defer: removeDir(previous)
+      let dir = getNimbleTempDir()
+      defer: removeDir(dir)
+      check dir != previous
+      check dirExists(dir)
+      check getNimbleTempDir() == dir
+      when not defined(windows):
+        check getFilePermissions(dir) == {fpUserRead, fpUserWrite, fpUserExec}

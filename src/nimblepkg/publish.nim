@@ -306,7 +306,7 @@ proc publish*(p: PackageInfo, o: Options) =
   let (url, downloadMethod, tags) = gatherPublishData(p, o)
 
   let auth = getGithubAuth(o)
-  var pkgsDir = getNimbleUserTempDir() / "nimble-packages-fork"
+  var pkgsDir = getNimbleTempDir() / "nimble-packages-fork"
   if not forkExists(auth):
     createFork(auth)
     display("Info:", "Waiting 10s to let GitHub create a fork",
