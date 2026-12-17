@@ -4,7 +4,7 @@
 {.used.}
 
 import unittest, os, strutils, strformat, json
-import std/[tables, tempfiles]
+import std/[tables, tempfiles, times]
 import testscommon
 
 from nimblepkg/common import cd, cdNewDir
@@ -540,6 +540,46 @@ license       = "MIT"
         check not output.contains("Refreshed")
       let cache = (installDir / "pkgcache" / "tagged_versions.json").readFile
       check not cache.contains("0.2.0")
+
+  template withUnlistedDep(listAge: Duration, body: untyped) =
+    ## dep1 registered after the package list was last refreshed, `listAge`
+    ## ago, and a main package requiring it.
+    withCleanDirs:
+      writePkgListFile(@[])
+      usePackageListFile pkgListFilePath:
+        initDepOrigin(@["0.1.0"])
+        writePkgListFile()
+        setLastModificationTime(installDir / "packages_official.json",
+                                getTime() - listAge)
+        initMainPkg("dep1 >= 0.1.0")
+        body
+
+  test "a dependency missing from a stale package list refreshes the list":
+    withUnlistedDep(initDuration(hours = 2)):
+      cd mainPkgPath:
+        let (output, exitCode) = execNimbleYes("install")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check output.count("dep1 is not in the package list, refreshing it") == 1
+        check output.count("Copying official package list") == 1
+        check not output.contains("Refreshed")
+
+  test "a dependency missing from a fresh package list does not refresh it":
+    withUnlistedDep(initDuration(minutes = 1)):
+      cd mainPkgPath:
+        let (output, exitCode) = execNimbleYes("install")
+        checkpoint output
+        check exitCode == QuitFailure
+        check not output.contains("refreshing it")
+        check not output.contains("Copying official package list")
+
+  test "a dependency missing from a stale package list does not refresh it offline":
+    withUnlistedDep(initDuration(hours = 2)):
+      cd mainPkgPath:
+        let (output, exitCode) = execNimbleYes("--offline", "install")
+        checkpoint output
+        check exitCode == QuitFailure
+        check not output.contains("Copying official package list")
 
   test "refresh with nothing new is a no-op":
     withDepProject("dep1 >= 0.1.0"):

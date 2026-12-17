@@ -486,6 +486,37 @@ var downloadCache {.threadvar.}: Table[string, Future[seq[PackageMinimalInfo]]]
 
 var cloneLocks {.threadvar.}: Table[string, AsyncLock]
 
+var packageListRefresh {.threadvar.}: Future[bool]
+  ## The package list refresh this run started for a missing package. Other
+  ## packages missing at the same time or later wait for it rather than
+  ## refreshing again.
+
+proc refreshPackageLists(name: string, options: Options): Future[bool] {.async.} =
+  {.cast(raises: [CatchableError]).}:
+    displayInfo(&"{name} is not in the package list, refreshing it", HighPriority)
+    try:
+      for _, list in options.config.packageLists:
+        await fetchList(list, options)
+      return true
+    except CatchableError as e:
+      displayWarning(&"Could not refresh the package list: {e.msg}", HighPriority)
+      return false
+
+proc refreshStalePackageLists(name: string, options: Options): Future[bool] {.async.} =
+  ## Refreshes the package lists, and nothing else, the first time a required
+  ## `name` is not in them, unless they were refreshed in the last
+  ## `packageListMaxAge`: a package registered since the last refresh is
+  ## otherwise "not found". True when they were refreshed in this run, so the
+  ## name is worth looking up again.
+  {.cast(raises: [CatchableError]).}:
+    if packageListRefresh.isNil:
+      # `nimble dump` reads a package list but never downloads one (#1920).
+      if options.offline or options.action.typ == actionDump or
+          not packageListsAreStale(options):
+        return false
+      packageListRefresh = refreshPackageLists(name, options)
+    return await packageListRefresh
+
 proc minimalPackageImpl(pv: PkgTuple, options: Options, nimBin: Option[string],
                         lazy: bool): Future[seq[PackageMinimalInfo]] {.async.} =
   {.cast(raises: [CatchableError]).}:
@@ -508,9 +539,18 @@ proc minimalPackageImpl(pv: PkgTuple, options: Options, nimBin: Option[string],
     if pv.name.isFileURL:
       return @[getPackageFromFileUrl(pv.name, versionDiscoveryOptions, nimBin).getMinimalInfo(versionDiscoveryOptions)]
 
+    var dlInfo: PackageDownloadInfo
+    var notListed: ref PackageNotFoundError
+    try:
+      dlInfo = getPackageDownloadInfoUnchecked(pv, versionDiscoveryOptions)
+    except PackageNotFoundError as e:
+      notListed = e
+    if notListed != nil:
+      if not await refreshStalePackageLists(pv.name, options):
+        raise notListed
+      dlInfo = getPackageDownloadInfoUnchecked(pv, versionDiscoveryOptions)
     # Packages in different subdirectories of one repository share its clone,
     # and a download starts by deleting it: one at a time.
-    let dlInfo = getPackageDownloadInfoUnchecked(pv, versionDiscoveryOptions)
     let clone = cloneLocks.mgetOrPut(dlInfo.downloadDir, newAsyncLock())
     var unread: seq[PackageMinimalInfo]
     await clone.acquire()
