@@ -33,16 +33,12 @@ jobs:
             triple: armv7l-linux-musleabihf
             name: linux_armv7l
             platform: linux/arm/v7
-          # macOS: native/cross via clang -target, universal via lipo
+          # macOS: one job builds x86_64 and arm64 via clang -target, joins
+          # them via lipo and ships all three. macOS runners are scarce (a job
+          # can wait for hours, or never get one), so it asks for one, not three.
           - os: macosx
-            triple: x86_64-apple-darwin14
-            name: macosx_x64
-          - os: macosx
-            triple: aarch64-apple-darwin
-            name: macosx_aarch64
-          - os: macosx
-            triple: universal-apple-darwin
-            name: macosx_universal
+            triple: apple-darwin
+            name: macosx
           # Windows: single llvm-mingw toolchain targets both arches
           - os: windows
             triple: x86_64-w64-mingw32
@@ -136,37 +132,24 @@ jobs:
       - name: build nimble
         if: matrix.target.os != 'linux'
         env:
-          TRIPLE: ${{ matrix.target.triple }}
           TARGET_OS: ${{ matrix.target.os }}
           CC_BIN: ${{ matrix.target.cc }}
           NIM_CPU: ${{ matrix.target.nimCpu }}
           WINDRES: ${{ matrix.target.windres }}
         run: |
           set -eu
-          if [[ "$TRIPLE" == "x86_64-apple-darwin14" ]]; then
+          if [[ "$TARGET_OS" == "macosx" ]]; then
             nim c -d:release \
             -d:zippyNoSimd \
             --passL:"-target x86_64-apple-macos10.15" \
             --passC:"-target x86_64-apple-macos10.15" \
-            src/nimble.nim;
-          elif [[ "$TRIPLE" == "aarch64-apple-darwin" ]]; then
+            -o:src/macosx_x64/nimble src/nimble.nim;
             nim c -d:release \
             -d:zippyNoSimd \
             --passL:"-target arm64-apple-macos11" \
             --passC:"-target arm64-apple-macos11" \
-            src/nimble.nim;
-          elif [[ "$TRIPLE" == "universal-apple-darwin" ]]; then
-            nim c -d:release \
-            -d:zippyNoSimd \
-            --passL:"-target x86_64-apple-macos10.15" \
-            --passC:"-target x86_64-apple-macos10.15" \
-            -o:src/nimble_x64 src/nimble.nim;
-            nim c -d:release \
-            -d:zippyNoSimd \
-            --passL:"-target arm64-apple-macos11" \
-            --passC:"-target arm64-apple-macos11" \
-            -o:src/nimble_arm64 src/nimble.nim;
-            lipo -create src/nimble_x64 src/nimble_arm64 -output src/nimble;
+            -o:src/macosx_aarch64/nimble src/nimble.nim;
+            lipo -create src/macosx_x64/nimble src/macosx_aarch64/nimble -output src/nimble;
           else
             # Windows, via llvm-mingw.
             "$WINDRES" src/nimble.rc -O coff -o "$RUNNER_TEMP/nimble_res.o"
@@ -181,7 +164,6 @@ jobs:
       # Confirm each binary is the architecture it claims to be (the exact check
       # from issue #1123). Fails the job loudly if an arch is wrong.
       - name: Verify binary architecture
-        if: matrix.target.os != 'macosx'
         env:
           TARGET_OS: ${{ matrix.target.os }}
         run: |
@@ -189,6 +171,11 @@ jobs:
           if [[ "$TARGET_OS" == "windows" ]]; then
             file src/nimble.exe
             llvm-readobj --coff-resources src/nimble.exe | grep -q 'MANIFEST'
+          elif [[ "$TARGET_OS" == "macosx" ]]; then
+            file src/macosx_x64/nimble src/macosx_aarch64/nimble src/nimble
+            test "$(lipo -archs src/macosx_x64/nimble)" = "x86_64"
+            test "$(lipo -archs src/macosx_aarch64/nimble)" = "arm64"
+            test "$(lipo -archs src/nimble)" = "x86_64 arm64"
           else
             file src/nimble
             if [[ "$TARGET_OS" == "linux" ]]; then
@@ -204,6 +191,10 @@ jobs:
           cd src
           if [[ "$TARGET_OS" == "windows" ]]; then
             tar -c -z -v -f "../nimble-${ASSET}.tar.gz" nimble.exe
+          elif [[ "$TARGET_OS" == "macosx" ]]; then
+            tar -c -z -v -f ../nimble-macosx_x64.tar.gz -C macosx_x64 nimble
+            tar -c -z -v -f ../nimble-macosx_aarch64.tar.gz -C macosx_aarch64 nimble
+            tar -c -z -v -f ../nimble-macosx_universal.tar.gz nimble
           else
             tar -c -z -v -f "../nimble-${ASSET}.tar.gz" nimble
           fi
@@ -215,11 +206,13 @@ jobs:
           ASSET: ${{ matrix.target.name }}
         run: Compress-Archive -LiteralPath src/nimble.exe -DestinationPath "nimble-$env:ASSET.zip" -Force
 
+      # One file per job, except macOS's three. The release takes each file's
+      # own name, not the artifact's.
       - name: Upload tar.gz artifact
         uses: actions/upload-artifact@v7
         with:
           name: nimble-${{ matrix.target.name }}.tar.gz
-          path: nimble-${{ matrix.target.name }}.tar.gz
+          path: nimble-*.tar.gz
 
       - name: Upload zip artifact (Windows only)
         if: matrix.target.os == 'windows'
