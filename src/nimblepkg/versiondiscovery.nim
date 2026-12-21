@@ -517,6 +517,40 @@ proc refreshStalePackageLists(name: string, options: Options): Future[bool] {.as
       packageListRefresh = refreshPackageLists(name, options)
     return await packageListRefresh
 
+proc nimbleFileNames(dir: string): seq[string] =
+  ## The names of the packages `dir`'s nimble files are for.
+  for kind, path in walkDir(dir):
+    if kind in {pcFile, pcLinkToFile}:
+      let (_, name, ext) = splitFile(path)
+      # Skip macOS AppleDouble files like `._name.nimble`, as findNimbleFile does.
+      if ext == ".nimble" and not name.startsWith("._"):
+        result.add name
+
+proc checkListedPackage*(name, url: string, packages: openArray[string],
+                         options: Options) =
+  ## Raises when `name`, required by its name in the package lists, comes
+  ## from `url` as other packages (`packages`, as their nimble files name
+  ## them): it would be installed under another name than the one required.
+  if name.isUrl or name.isNim or packages.len == 0:
+    return
+  var entry = initPackage()
+  let listed =
+    if getPackage(name, options, entry, warnRenamed = false): entry.name
+    else: name
+  for package in packages:
+    if cmpIgnoreStyle(package, listed) == 0 or cmpIgnoreStyle(package, name) == 0:
+      return
+  raise nimbleError(&"The package list has {listed} at {url}, but that repository " &
+    &"has the package {packages[0]}. To use it, require it by its URL: " &
+    &"requires \"{url}\"")
+
+proc checkListedPackageUnchecked(name, url: string, packages: seq[string],
+                                 options: Options) {.tags: [].} =
+  ## `checkListedPackage` for an async proc. The package lists are read by
+  ## then: the download looked the name up in them.
+  {.cast(tags: []).}:
+    checkListedPackage(name, url, packages, options)
+
 proc minimalPackageImpl(pv: PkgTuple, options: Options, nimBin: Option[string],
                         lazy: bool): Future[seq[PackageMinimalInfo]] {.async.} =
   {.cast(raises: [CatchableError]).}:
@@ -556,6 +590,8 @@ proc minimalPackageImpl(pv: PkgTuple, options: Options, nimBin: Option[string],
     await clone.acquire()
     try:
       let (downloadRes, downloadMeth) = await downloadFromDownloadInfoAsync(dlInfo, versionDiscoveryOptions, nimBin)
+      checkListedPackageUnchecked(pv.name, dlInfo.url, nimbleFileNames(downloadRes.dir),
+                                  versionDiscoveryOptions)
       if pv.ver.kind in [verSpecial, verEq]: #if special or equal, we dont retrieve more versions as we only need one.
         let pkgInfo = getPkgInfo(downloadRes.dir, versionDiscoveryOptions, nimBin, pikRequires)
         result = @[pkgInfo.getMinimalInfo(versionDiscoveryOptions)]

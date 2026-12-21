@@ -521,6 +521,7 @@ proc installEntry(entry: PkgDownloadEntry, satResult: var SATResult,
       installedPkgInfo = getPackageFromFileUrl(dlInfo.url, options, nimBin = nimBin).toRequiresInfo(options, nimBin = nimBin)
     else:
       let tempPkgInfo = getPkgInfo(downloadDir, options, nimBin = nimBin)
+      checkListedPackage(entry.name, dlInfo.url, [tempPkgInfo.basicInfo.name], options)
       if entry.lockFileDep.isSome:
         let locked = entry.lockFileDep.get
         warnIfNotLocked(&"{entry.name} {locked.version} from {dlInfo.url}",
