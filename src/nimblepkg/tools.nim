@@ -10,6 +10,8 @@ import compat/pegs, strutils, os, uri, sets, json, parseutils, strformat,
 import compat/osproc
 
 import version, cli, common, packageinfotypes, options, sha1hashes, chronos, chronos/asyncproc
+when defined(windows):
+  import stew/byteutils
 from "$nim" / compiler/nimblecmd import getPathVersionChecksum
 
 proc extractBin(cmd: string): string =
@@ -55,15 +57,49 @@ proc doCmdEx*(cmd: string): ProcessOutput =
   result = execCmdEx(cmd)
   displayDebug("Output", result.output)
 
+when defined(windows):
+  proc execProgramEx(program: string, arguments: seq[string]):
+      Future[CommandExResponse] {.async.} =
+    ## Like chronos' `execCommandEx`, but starts `program` with `arguments`
+    ## itself instead of through `cmd.exe`.
+    let
+      process = await startProcess(program, arguments = arguments,
+                                   stdoutHandle = AsyncProcess.Pipe,
+                                   stderrHandle = AsyncProcess.Pipe)
+      outputReader = process.stdoutStream.read()
+      errorReader = process.stderrStream.read()
+      res =
+        try:
+          await allFutures(outputReader, errorReader)
+          let
+            status = await process.waitForExit(InfiniteDuration)
+            output = await outputReader
+            error = await errorReader
+          CommandExResponse(status: status, stdOutput: string.fromBytes(output),
+                            stdError: string.fromBytes(error))
+        finally:
+          await process.closeWait()
+    return res
+
 proc doCmdExAsync*(cmd: string): Future[ProcessOutput] {.async.} =
+  ## Runs `cmd`, whose arguments are quoted with `quoteShell`.
   let bin = extractBin(cmd)
-  if findExe(bin) == "":
+  let exe = findExe(bin)
+  if exe == "":
     raise nimbleError("'" & bin & "' not in PATH.")
   displayDebug("Executing", cmd)
-  # Chronos uses `cmd /C` on Windows. Its command needs an outer pair of
-  # quotes so cmd preserves a quoted executable path followed by quoted args.
-  let shellCmd = when defined(windows): "\"" & cmd & "\"" else: cmd
-  let res = await execCommandEx(shellCmd)
+  when defined(windows):
+    # Starts the program itself with its arguments, not a command line for
+    # `cmd.exe`.
+    let arguments = os.parseCmdLine(cmd)[1 .. ^1]
+    if exe.toLowerAscii.endsWith(".bat") or exe.toLowerAscii.endsWith(".cmd"):
+      # Windows runs these through `cmd.exe` anyway.
+      for argument in arguments:
+        if argument.contains({'&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'}):
+          raise nimbleError(&"Can't pass {argument} to {exe}")
+    let res = await execProgramEx(exe, arguments)
+  else:
+    let res = await execCommandEx(cmd)
   result = (res.stdOutput, res.status)
   displayDebug("Output", result.output)
 
