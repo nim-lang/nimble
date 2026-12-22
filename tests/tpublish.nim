@@ -2,7 +2,7 @@
 # BSD License. Look at license.txt for more info.
 
 {.used.}
-import std/[unittest, os, osproc, strutils]
+import std/[unittest, os, osproc, strutils, json, random, sets, sequtils]
 import nimblepkg/[publish, options, packageinfo, cli]
 
 template withEnvVar(name, value: string, body: untyped) =
@@ -112,3 +112,26 @@ suite "publish":
     let data = gatherPublishData(p, options)
     check data.downloadMethod == "git"
     check data.url == "https://github.com/nim-lang/testpkg"
+
+  test "a new package goes before a random package, not at the end":
+    # Packages waiting to be merged that are all added at the end of
+    # packages.json conflict with each other.
+    proc entry(name: string): JsonNode = %*{"name": name, "url": "https://x/" & name}
+    let before = %*[entry("a"), entry("b"), entry("c"), entry("d")]
+    var r = initRand(1970)
+    var places: HashSet[int]
+    for _ in 1..50:
+      var packages = before.copy
+      packages.addPackage(entry("new"), r)
+      let names = packages.elems.mapIt(it["name"].getStr)
+      check names.len == 5
+      check names[^1] != "new"
+      check names.filterIt(it != "new") == @["a", "b", "c", "d"]
+      places.incl names.find("new")
+    check places.len > 1
+
+  test "a new package can still go into an empty list":
+    var packages = newJArray()
+    var r = initRand(1)
+    packages.addPackage(%*{"name": "new"}, r)
+    check packages.len == 1

@@ -7,7 +7,7 @@
 import system except TResult
 import strutils, json, os, browsers, times, uri
 import common, tools, cli, config, options, packageinfotypes, sha1hashes, version, download
-import strformat, sequtils, sets
+import strformat, sequtils, sets, random
 import chronos/apps/http/httpclient
 {.warning[UnusedImport]: off.}
 
@@ -238,10 +238,17 @@ proc cleanupWhitespace(s: string): string =
   if result[^1] != '\L':
     result.add '\L'
 
+proc addPackage*(packages, entry: JsonNode; r: var Rand) =
+  ## Puts `entry` before a random package of `packages`, never at the end:
+  ## packages waiting to be merged that were all added at the same place
+  ## conflict with each other.
+  doAssert packages.kind == JArray
+  packages.elems.insert(entry, r.rand(max(packages.len - 1, 0)))
+
 proc editJson(p: PackageInfo; url, tags, downloadMethod: string) =
   var contents = parseFile("packages.json")
-  doAssert contents.kind == JArray
-  contents.add(%*{
+  var r = initRand()
+  contents.addPackage(%*{
     "name": p.basicInfo.name,
     "url": url,
     "method": downloadMethod,
@@ -249,7 +256,7 @@ proc editJson(p: PackageInfo; url, tags, downloadMethod: string) =
     "description": p.description,
     "license": p.license,
     "web": url
-  })
+  }, r)
   writeFile("packages.json", contents.pretty.cleanupWhitespace)
 
 proc gatherPublishData*(p: PackageInfo, o: Options):
