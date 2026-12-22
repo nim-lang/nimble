@@ -7,7 +7,7 @@
 import system except TResult
 import strutils, json, os, browsers, times, uri
 import common, tools, cli, config, options, packageinfotypes, sha1hashes, version, download
-import strformat, sequtils, sets, random
+import strformat, sequtils, sets, random, streams
 import chronos/apps/http/httpclient
 {.warning[UnusedImport]: off.}
 
@@ -206,49 +206,53 @@ proc `%`(s: openArray[string]): JsonNode =
   result = newJArray()
   for x in s: result.add(%x)
 
-proc cleanupWhitespace(s: string): string =
-  ## Removes trailing whitespace and normalizes line endings to LF.
-  result = newStringOfCap(s.len)
+proc packageStarts(packages: string): seq[int] =
+  ## The offsets of the `{` that open the packages of the JSON array
+  ## `packages`, which must be valid JSON.
+  var depth = 0
   var i = 0
-  while i < s.len:
-    if s[i] == ' ':
-      var j = i+1
-      while s[j] == ' ': inc j
-      if s[j] == '\c':
-        inc j
-        if s[j] == '\L': inc j
-        result.add '\L'
-        i = j
-      elif s[j] == '\L':
-        result.add '\L'
-        i = j+1
-      else:
-        result.add ' '
+  while i < packages.len:
+    case packages[i]
+    of '"':
+      inc i
+      while packages[i] != '"':
+        if packages[i] == '\\': inc i
         inc i
-    elif s[i] == '\c':
-      inc i
-      if s[i] == '\L': inc i
-      result.add '\L'
-    elif s[i] == '\L':
-      result.add '\L'
-      inc i
-    else:
-      result.add s[i]
-      inc i
-  if result[^1] != '\L':
-    result.add '\L'
+    of '{':
+      if depth == 1: result.add i
+      inc depth
+    of '[': inc depth
+    of '}', ']': dec depth
+    else: discard
+    inc i
 
-proc addPackage*(packages, entry: JsonNode; r: var Rand) =
-  ## Puts `entry` before a random package of `packages`, never at the end:
-  ## packages waiting to be merged that were all added at the same place
-  ## conflict with each other.
-  doAssert packages.kind == JArray
-  packages.elems.insert(entry, r.rand(max(packages.len - 1, 0)))
+proc addPackage*(packages: string; entry: JsonNode; r: var Rand): string =
+  ## Puts `entry` before a random package of the JSON array `packages`,
+  ## never at the end: packages waiting to be merged that were all added at
+  ## the same place conflict with each other. The rest of `packages` stays
+  ## as it is, so the change is only the new entry.
+  let parsed = parseJson(newStringStream(packages), "packages.json")
+  if parsed.kind != JArray:
+    raise nimbleError("packages.json is not a list of packages.")
+  if parsed.len == 0:
+    return pretty(%[entry]) & "\n"
+  let starts = packageStarts(packages)
+  doAssert starts.len == parsed.len
+  let at = starts[r.rand(starts.len - 1)]
+  var lineStart = at
+  while lineStart > 0 and packages[lineStart - 1] notin {'\n', '\r'}:
+    dec lineStart
+  var indent = ""
+  for c in packages.toOpenArray(lineStart, at - 1):
+    if c notin {' ', '\t'}: break
+    indent.add c
+  let nl = if "\r\n" in packages: "\r\n" else: "\n"
+  result = packages
+  result.insert(entry.pretty.replace("\n", nl & indent) & "," & nl & indent, at)
 
 proc editJson(p: PackageInfo; url, tags, downloadMethod: string) =
-  var contents = parseFile("packages.json")
   var r = initRand()
-  contents.addPackage(%*{
+  let packages = readFile("packages.json").addPackage(%*{
     "name": p.basicInfo.name,
     "url": url,
     "method": downloadMethod,
@@ -257,7 +261,7 @@ proc editJson(p: PackageInfo; url, tags, downloadMethod: string) =
     "license": p.license,
     "web": url
   }, r)
-  writeFile("packages.json", contents.pretty.cleanupWhitespace)
+  writeFile("packages.json", packages)
 
 proc gatherPublishData*(p: PackageInfo, o: Options):
     tuple[url, downloadMethod, tags: string] =

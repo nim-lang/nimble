@@ -113,25 +113,60 @@ suite "publish":
     check data.downloadMethod == "git"
     check data.url == "https://github.com/nim-lang/testpkg"
 
+  const handWritten = """[
+  {
+    "name": "a",
+    "url": "https://x/a",
+    "tags": ["one", "two"],
+    "description": "\\\"{[ in a string"
+  },
+  {"name": "b", "url": "https://x/b", "tags": []},
+  {
+    "name": "c",
+    "url": "https://x/c",
+    "tags": [
+      "three"
+    ]
+  },
+  {
+    "name": "d",
+    "url": "https://x/d"
+  }
+]
+"""
+  const newEntry = """{
+    "name": "new",
+    "tags": [
+      "t"
+    ]
+  },
+  """
+
   test "a new package goes before a random package, not at the end":
     # Packages waiting to be merged that are all added at the end of
     # packages.json conflict with each other.
-    proc entry(name: string): JsonNode = %*{"name": name, "url": "https://x/" & name}
-    let before = %*[entry("a"), entry("b"), entry("c"), entry("d")]
     var r = initRand(1970)
     var places: HashSet[int]
     for _ in 1..50:
-      var packages = before.copy
-      packages.addPackage(entry("new"), r)
-      let names = packages.elems.mapIt(it["name"].getStr)
-      check names.len == 5
+      let packages = handWritten.addPackage(%*{"name": "new", "tags": ["t"]}, r)
+      # Only the new entry is added, indented like the others; the rest
+      # keeps its hand-written formatting.
+      check packages.count(newEntry) == 1
+      check packages.replace(newEntry, "") == handWritten
+      let names = parseJson(packages).elems.mapIt(it["name"].getStr)
       check names[^1] != "new"
       check names.filterIt(it != "new") == @["a", "b", "c", "d"]
       places.incl names.find("new")
     check places.len > 1
 
+  test "a new package keeps Windows line endings":
+    var r = initRand(3)
+    let packages = handWritten.replace("\n", "\r\n")
+      .addPackage(%*{"name": "new", "tags": ["t"]}, r)
+    check packages.replace(newEntry.replace("\n", "\r\n"), "") ==
+      handWritten.replace("\n", "\r\n")
+
   test "a new package can still go into an empty list":
-    var packages = newJArray()
     var r = initRand(1)
-    packages.addPackage(%*{"name": "new"}, r)
-    check packages.len == 1
+    let packages = "[]".addPackage(%*{"name": "new"}, r)
+    check parseJson(packages).elems.mapIt(it["name"].getStr) == @["new"]
