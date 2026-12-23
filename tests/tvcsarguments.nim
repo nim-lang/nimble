@@ -37,6 +37,20 @@ suite "URLs and refs reach git and hg only as arguments":
       discard waitFor getTagsListRemoteAsync(url, DownloadMethod.git)
     check not fileExists(marker)
 
+  test "a URL or ref without spaces is not run by the shell":
+    # `echo.>ran` creates `ran` in the current directory on any shell.
+    let injected = "missing&echo.>ran"
+    createDir tmpDir / "work"
+    cd tmpDir / "work":
+      expect NimbleError:
+        discard waitFor getTagsListRemoteAsync(injected, DownloadMethod.git)
+      expect NimbleError:
+        waitFor doCloneAsync(DownloadMethod.git, injected, tmpDir / "clone",
+                             options = initOptions())
+      check not waitFor doCheckoutAsync(DownloadMethod.git, gitRepo, injected,
+                                        initOptions())
+      check not fileExists("ran")
+
   test "a URL is not read as a git option":
     # git runs `--upload-pack` through a shell for the repository named next.
     let url = &"--upload-pack=echo injected > {marker.quoteShell};git-upload-pack"
