@@ -662,6 +662,29 @@ requires "nim >= 1.5.1"
         check "doesn't match the checksum in the lock file" in output
         check "This will become an error in a future version." in output
 
+  test "a lock file without checksums can be used":
+    cleanUp()
+    withPkgListFile:
+      initNewNimblePackage(mainPkgOriginRepoPath, mainPkgRepoPath,
+                           @[dep1PkgName])
+      initNewNimblePackage(dep1PkgOriginRepoPath, dep1PkgRepoPath)
+      cd mainPkgRepoPath:
+        writeDep1LockFile(otherChecksum)
+        var lock = parseFile(defaultLockFileName)
+        lock["packages"][dep1PkgName].delete("checksums")
+        writeFile(defaultLockFileName, lock.pretty)
+        var (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check "match the checksum in the lock file" notin output
+
+        lock["packages"][dep1PkgName].delete("vcsRevision")
+        writeFile(defaultLockFileName, lock.pretty)
+        (output, exitCode) = execNimbleYes("setup")
+        checkpoint output
+        check exitCode == QuitFailure
+        check &"The package \"{dep1PkgName}\" has no \"vcsRevision\"" in output
+
   # test "can update already existing lock file":
   #   cleanUp()
   #   withPkgListFile:

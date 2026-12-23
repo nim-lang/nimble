@@ -2,7 +2,7 @@
 # BSD License. Look at license.txt for more info.
 
 import tables, os
-import version, sha1hashes, packageinfotypes
+import version, sha1hashes, packageinfotypes, common
 import compat/json
 
 type
@@ -42,13 +42,24 @@ proc writeLockFile*(fileName: string, packages: AllLockFileDeps) =
   s.add '\n'
   writeFile(fileName, s)
 
+proc checkLockedPackages(packages: JsonNode, filePath: string) =
+  ## A package can do without a checksum, which then isn't verified, but not
+  ## without what says which revision is locked.
+  for name, dep in packages:
+    for key in ["version", $lfjkPkgVcsRevision]:
+      if key notin dep:
+        raise nimbleError("The package \"" & name & "\" has no \"" & key &
+          "\" in the lock file " & filePath)
+
 proc readLockFile*(filePath: string): AllLockFileDeps =
   {.warning[UnsafeDefault]: off.}
   {.warning[ProveInit]: off.}
   let data = parseFile(filePath)
+  checkLockedPackages(data[$lfjkPackages], filePath)
   result[noTask] = data[$lfjkPackages].to(LockFileDeps)
   if $lfjkTasks in data:
     for task, deps in data[$lfjkTasks]:
+      checkLockedPackages(deps, filePath)
       result[task] = deps.to(LockFileDeps)
   {.warning[ProveInit]: on.}
   {.warning[UnsafeDefault]: on.}
