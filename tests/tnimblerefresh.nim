@@ -103,9 +103,7 @@ suite "nimble refresh":
         name = "official"
         url = "https://google.com"
         url = "https://google.com/404"
-        url = "https://irclogs.nim-lang.org/packages.json"
-        url = "https://nim-lang.org/nimble/packages.json"
-        url = "https://github.com/nim-lang/packages/raw/master/packages.json"
+        url = "https://raw.githubusercontent.com/nim-lang/packages/master/packages.json"
       """.unindent)
 
       let (output, exitCode) = execNimble(["refresh", "--verbose"])
