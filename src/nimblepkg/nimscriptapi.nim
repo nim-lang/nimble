@@ -266,6 +266,13 @@ proc getPkgDir*(): string =
 
 proc thisDir*(): string = getPkgDir()
 
+const isMainModule* = true
+  ## The .nimble file's code is not in the main module of the NimScript that
+  ## nimble runs, but `isMainModule` stays true in it. It is declared here and
+  ## not in the module that includes the .nimble file, so that the .nimble
+  ## file can declare it too: Nim's own nim.nimble includes
+  ## lib/system/compilation.nim, which does.
+
 proc getPaths*(): seq[string] =
   ## Returns the paths to the dependencies
   # Unset (e.g. in a hook), there are none: `"".split` would give one empty

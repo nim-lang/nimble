@@ -204,3 +204,83 @@ dev:
         check execNimble("--debug", "work").exitCode == QuitSuccess
     let leftOver = toSeq(walkDir(tmp, relative = true)).mapIt(it.path)
     check leftOver == newSeq[string]()
+
+  test "a package named like a .nimble field can be read":
+    # The code of `version.nimble` used to be in the module `version`,
+    # which `version = "0.1.0"` then found next to the field.
+    let dir = getTempDir() / "tnimscriptfieldname"
+    removeDir(dir)
+    defer: removeDir(dir)
+    for name in ["version", "author", "description", "license"]:
+      createDir(dir / name)
+      writeFile(dir / name / name & ".nimble", """
+version = "0.1.0"
+author = "test"
+description = "A package named like a field"
+license = "MIT"
+""")
+      cd dir / name:
+        let (output, exitCode) = execNimble("dump")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check output.contains("name: \"" & name & "\"")
+        check output.contains("version: \"0.1.0\"")
+
+  test "projectName() gives the package's name in modules the .nimble imports":
+    let dir = getTempDir() / "tnimscriptprojectname"
+    removeDir(dir)
+    defer: removeDir(dir)
+    # `nimblescript` and `version` check that the module nimble keeps the
+    # .nimble file's code in clashes neither with the package nor with a field.
+    for name in ["foo", "version", "nimblescript"]:
+      createDir(dir / name)
+      writeFile(dir / name / "build_helpers.nim",
+        "proc defaultBinary*(): string = projectName()\n")
+      writeFile(dir / name / name & ".nimble", """
+import ./build_helpers
+
+version = "0.1.0"
+author = "test"
+description = "Names its binary from a module it imports"
+license = "MIT"
+bin = @[defaultBinary()]
+""")
+      cd dir / name:
+        let (output, exitCode) = execNimble("dump")
+        checkpoint output
+        check exitCode == QuitSuccess
+        check output.contains("bin: \"" & name.addFileExt(ExeExt) & "\"")
+
+  test "isMainModule is true in the .nimble and the .nimble can declare it":
+    # Nim's own nim.nimble includes lib/system/compilation.nim, which declares
+    # `isMainModule` next to the version numbers.
+    let dir = getTempDir() / "tnimscriptismainmodule"
+    removeDir(dir)
+    defer: removeDir(dir)
+    createDir(dir / "usesit")
+    writeFile(dir / "usesit" / "usesit.nimble", """
+version = "0.1.0"
+author = "test"
+description = (when isMainModule: "main" else: "not main")
+license = "MIT"
+""")
+    createDir(dir / "declaresit")
+    writeFile(dir / "declaresit" / "consts.nim",
+      "const isMainModule* = false\n")
+    writeFile(dir / "declaresit" / "declaresit.nimble", """
+include "consts.nim"
+version = "0.1.0"
+author = "test"
+description = "Declares isMainModule"
+license = "MIT"
+""")
+    cd dir / "usesit":
+      let (output, exitCode) = execNimble("dump")
+      checkpoint output
+      check exitCode == QuitSuccess
+      check output.contains("desc: \"main\"")
+    cd dir / "declaresit":
+      let (output, exitCode) = execNimble("dump")
+      checkpoint output
+      check exitCode == QuitSuccess
+      check output.contains("version: \"0.1.0\"")
