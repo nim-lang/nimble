@@ -241,20 +241,41 @@ proc fetchList*(list: PackageList, options: Options) {.async.} =
   if copyFromPath.len > 0:
     let listFile = packageListFile(list.name, options)
     copyFile(copyFromPath, listFile)
+    # The list's age is the time since this refresh (`packageListsAreStale`),
+    # not that of a local list it was copied from.
+    setLastModificationTime(listFile, getTime())
     # Whatever was read from the old file is out of date now.
     getGPackageJson().del(listFile)
 
-proc readPackageList(name: string, options: Options, ignorePackageCache = false): Future[JsonNode] {.async.} =
-  # If packages.json is not present ask the user if they want to download it.
+const packageListMaxAge* = initDuration(hours = 1)
+  ## How long after a refresh a package missing from the package lists is
+  ## taken to be missing, rather than registered since.
+
+proc packageListsAreStale*(options: Options): bool =
+  ## Whether a package list was refreshed more than `packageListMaxAge` ago.
+  for _, list in options.config.packageLists:
+    let file = packageListFile(list.name, options)
+    if fileExists(file) and
+        getTime() - getLastModificationTime(file) > packageListMaxAge:
+      return true
+
+proc readPackageList(name: string, options: Options, ignorePackageCache = false,
+                     download = true): Future[JsonNode] {.async.} =
+  ## The package list `name`. When there is none yet, it is downloaded if
+  ## `download`, the user agrees and nimble isn't offline.
   let file = packageListFile(name, options)
   if (not ignorePackageCache) and getGPackageJson().hasKey(file):
     return getGPackageJson()[file]
+
+  if needsRefresh(options) and not download:
+    # Not cached: the list may be downloaded later by a lookup that needs it.
+    return newJArray()
 
   display("Reading", "$1 package list" % name, priority = LowPriority)
 
   if needsRefresh(options):
     # `nimble dump` reads a package list but never downloads one (#1920).
-    if options.action.typ != actionDump and
+    if not options.offline and options.action.typ != actionDump and
         options.prompt("No local packages.json found, download it from " &
             "internet?"):
       for name, list in options.config.packageLists:
@@ -271,17 +292,19 @@ proc readPackageList(name: string, options: Options, ignorePackageCache = false)
   return getGPackageJson()[file]
 
 proc findPackageEntry(pkg: string, options: Options, resPkg: var Package,
-                      ignorePackageCache: bool): bool =
+                      ignorePackageCache: bool, download = true): bool =
   ## Finds ``pkg``'s entry in the package lists, without following its alias.
   for name, list in options.config.packageLists:
-    let packages = waitFor readPackageList(name, options, ignorePackageCache)
+    let packages = waitFor readPackageList(name, options, ignorePackageCache,
+                                           download)
     for p in packages:
       if normalize(p["name"].str) == normalize(pkg):
         resPkg = p.fromJson()
         return true
 
 proc getPackage*(pkg: string, options: Options, resPkg: var Package,
-                 ignorePackageCache = false, warnRenamed = true): bool {.gcsafe, raises: [CatchableError].} =
+                 ignorePackageCache = false, warnRenamed = true,
+                 download = true): bool {.gcsafe, raises: [CatchableError].} =
   ## Searches any packages.json files defined in ``options.config.packageLists``
   ## Saves the found package into ``resPkg``.
   ##
@@ -289,8 +312,9 @@ proc getPackage*(pkg: string, options: Options, resPkg: var Package,
   ## convenience the proc returns a boolean specifying if the ``resPkg`` was
   ## successfully filled with good data.
   ##
-  ## Aliases are handled and resolved, saying so when `warnRenamed`.
-  if not findPackageEntry(pkg, options, resPkg, ignorePackageCache):
+  ## Aliases are handled and resolved, saying so when `warnRenamed`. Without
+  ## `download`, only package lists already downloaded are searched.
+  if not findPackageEntry(pkg, options, resPkg, ignorePackageCache, download):
     return false
   # Names already seen: an alias leading back to one of them is a loop.
   var seen = @[resPkg.name]
@@ -303,7 +327,7 @@ proc getPackage*(pkg: string, options: Options, resPkg: var Package,
       if cmpIgnoreStyle(name, alias) == 0:
         raise nimbleError("Alias loop in the package list: " &
                           (seen & alias).join(" -> "))
-    if not findPackageEntry(alias, options, resPkg, false):
+    if not findPackageEntry(alias, options, resPkg, false, download):
       raise nimbleError("Alias for package not found: " & alias)
     seen.add resPkg.name
   return true
@@ -371,22 +395,19 @@ proc withinRange*(pkgInfo: PackageInfo, verRange: VersionRange): bool =
   ## checking only the special versions is enough.
   return withinRange(pkgInfo.metaData.specialVersions, verRange)
 
-proc resolveAlias*(dep: PkgTuple, options: Options): PkgTuple =
-  ## Looks up the specified ``dep.name`` in the packages.json files to resolve
-  ## a potential alias into the package's real name.
-  result = dep
-  var pkg = initPackage()
-  # TODO: This needs better caching.
-  if getPackage(dep.name, options, pkg):
-    # The resulting ``pkg`` will contain the resolved name or the original if
-    # no alias is present.
-    result.name = pkg.name
-
 proc resolveAlias*(depName: string, options: Options): string =
+  ## The real name of the package `depName` when the package lists have it
+  ## as an alias. Only lists already downloaded are read: a list downloaded
+  ## just for this would block packages that need none, even offline (#1979).
   var pkg = initPackage()
-  if getPackage(depName, options, pkg):
+  if getPackage(depName, options, pkg, download = false):
     return pkg.name
   return depName
+
+proc resolveAlias*(dep: PkgTuple, options: Options): PkgTuple =
+  ## `dep` with the real name of its package, see the other `resolveAlias`.
+  result = dep
+  result.name = dep.name.resolveAlias(options)
 
 proc findPkg*(pkglist: seq[PackageInfo], dep: PkgTuple,
               r: var PackageInfo): bool =
@@ -837,3 +858,31 @@ when isMainModule:
     except NimbleError as error:
       message = error.msg
     check "cyca -> cycb -> cyca" in message
+
+  test "no package list is downloaded for aliases or offline (#1979)":
+    let dir = getTempDir() / "tpackagelistnodownload"
+    let source = dir / "packages.json"
+    removeDir(dir)
+    createDir(dir)
+    defer: removeDir(dir)
+    writeFile(source, $ %*[
+      {"name": "real", "url": "https://example.com/real", "method": "git",
+       "tags": [], "description": "", "license": "MIT"},
+      {"name": "old", "alias": "real"}])
+
+    var options = initOptions()
+    let list = PackageList(name: "test", path: source)
+    options.config.packageLists = {"test": list}.toTable
+    options.nimbleDir = dir / "nimbledir"
+    createDir(options.nimbleDir)
+    # Neither asks to download the list, which isn't there yet.
+    check resolveAlias("old", options) == "old"
+    options.offline = true
+    var pkg: Package
+    check not getPackage("real", options, pkg)
+    check not fileExists(packageListFile("test", options))
+
+    # Once the list is there, aliases are resolved.
+    options.offline = false
+    waitFor fetchList(list, options)
+    check resolveAlias("old", options) == "real"

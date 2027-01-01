@@ -787,6 +787,29 @@ for solver in SolverKind:
       check picked["nim"] == newVersion("99.0.0")
       check picked["foo"] == newVersion("2.0.0")
 
+  suite "a dependency's features (" & $solver & ")":
+    test "an installed package's active feature brings its requirements":
+      # `requires "featlib[extra]"` with featlib and the URL dependency its
+      # feature adds both installed: solving from the installed packages
+      # alone has to see that requirement too, not only featlib's own.
+      var lib = installed("featlib", "0.1.0")
+      lib.features["extra"] =
+        @[parseRequires("https://example.com/featdep >= 0.1.0")]
+      var dep = installed("featdep", "0.1.0")
+      dep.metaData.url = "https://example.com/featdep"
+      var root = installed("app", "0.1.0", ["featlib"])
+      root.activeFeatures[parseRequires("featlib")] = @["extra"]
+      var options = offline(solver, "tsolver-features", [])
+      root.enableFeatures(options)
+      var pkgsToInstall: seq[(string, Version)]
+      var output = ""
+      var solved: seq[SolvedPackage]
+      discard solvePackages(root, @[lib, dep], pkgsToInstall, options, output,
+                            solved, nimBin)
+      checkpoint output
+      check solved.anyIt(it.pkgName == "featlib")
+      check solved.anyIt(it.pkgName in ["featdep", dep.metaData.url])
+
   suite "keeping the lock file's versions (" & $solver & ")":
     # A lock file's versions stay unless an upgrade needs them moved: the
     # requested packages go to their newest versions, every pin that still

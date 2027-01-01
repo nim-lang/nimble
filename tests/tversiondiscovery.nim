@@ -3,7 +3,8 @@ import unittest, os
 import testscommon
 import std/[tables, sequtils, strutils, options, strformat, osproc, tempfiles, algorithm]
 import chronos
-import nimblepkg/[version, nimblesolver, options, config, download, packageinfotypes, versiondiscovery, sha1hashes]
+import nimblepkg/[version, nimblesolver, options, config, download, packageinfotypes, versiondiscovery, sha1hashes,
+  packagemetadatafile]
 from nimblepkg/common import cd, NimbleError
 from nimblepkg/packageparser import validateVersion
 
@@ -527,6 +528,13 @@ proc cloneLocalRepo(remoteDir, workDir: string) =
     "git clone " & remoteDir.quoteShell & " " & workDir.quoteShell)
   doAssert code == 0, "git clone failed:\n" & output
 
+proc writeDownloadMetaData(workDir, url: string) =
+  ## The `nimblemeta.json` a download writes in its directory.
+  var metaData = initPackageMetaData()
+  metaData.url = url
+  metaData.downloadMethod = DownloadMethod.git
+  saveMetaData(metaData, workDir)
+
 proc discoverVersions(workDir, reqStr, cacheDir: string): seq[PackageMinimalInfo] =
   var options = initOptions()
   options.nimBin = some options.makeNimBin("nim")
@@ -710,6 +718,7 @@ suite "Reading versions as they are needed":
     cloneLocalRepo(base / "remote", base / "work")
     let options = lazyOptions(base / "cache")
     let listed = list(base / "work", "lazylib >= 0.1.0", options)
+    checkpoint $listed.read.mapIt($it.version) & " / " & $listed.unread.mapIt($it.version)
     check listed.read.mapIt($it.version) == @["0.3.0"]  # the checkout
     check listed.unread.mapIt($it.version).sorted == @["0.1.0", "0.2.0"]
     check listed.unread.allIt(it.isUnreadVersion and it.requires.len == 0)
@@ -731,6 +740,7 @@ suite "Reading versions as they are needed":
       ("v0.1.0", nimbleContent("0.1.0")),
       ("v0.2.0", nimbleContent("0.2.0"))])
     cloneLocalRepo(base / "remote", base / "work")
+    writeDownloadMetaData(base / "work", base / "remote")
     var options = lazyOptions(base / "cache")
     check list(base / "work", "fetchlib >= 0.1.0", options).unread.mapIt($it.version) == @["0.1.0"]
 
@@ -743,6 +753,35 @@ suite "Reading versions as they are needed":
     options.forceFetch = true
     let refreshed = list(base / "work", "fetchlib >= 0.1.0", options)
     check "0.3.0" in refreshed.unread.mapIt($it.version)
+
+  test "a new clone doesn't hide the versions a listing left unread (#1964)":
+    # A download clones only the tag it checks out. The cache holds just the
+    # versions read, so it covers such a clone's tags without being complete.
+    let base = createTempDir("nimble_lazy_new_clone_", "")
+    defer: removeDir(base)
+    makeTaggedRepo(base / "remote", "clonelib", @[
+      ("v0.1.0", nimbleContent("0.1.0")),
+      ("v0.2.0", nimbleContent("0.2.0")),
+      ("v0.3.0", nimbleContent("0.3.0"))])
+    proc download(dir: string) =
+      let url = "file://" & base / "remote"
+      let (output, code) = execCmdEx("git clone --depth 1 -b v0.3.0 " &
+        url.quoteShell & " " & dir.quoteShell)
+      doAssert code == 0, "git clone failed:\n" & output
+      writeDownloadMetaData(dir, url)
+    let options = lazyOptions(base / "cache")
+    download(base / "first")
+    check list(base / "first", "clonelib >= 0.1.0", options).read.mapIt($it.version) == @["0.3.0"]
+
+    download(base / "listed")
+    let listed = list(base / "listed", "clonelib >= 0.2.0", options)
+    check listed.read.mapIt($it.version) == @["0.3.0"]
+    check listed.unread.mapIt($it.version).sorted == @["0.1.0", "0.2.0"]
+
+    download(base / "read")
+    let read = waitFor getPackageMinimalVersionsFromRepo(base / "read",
+      parseRequires("clonelib >= 0.2.0"), DownloadMethod.git, options, nimBin)
+    check read.mapIt($it.version).deduplicate.sorted == @["0.1.0", "0.2.0", "0.3.0"]
 
   test "a checkout is read the way its tags are":
     # Tags are read with the declarative parser: a version is what its nimble
@@ -802,3 +841,68 @@ suite "Reusing cached downloads":
     let range = parseVersionRange(">= 0.1.0")
     check localSourceRepo(second, range, options, notSetSha1Hash).len > 0
     check localSourceRepo(first, range, options, notSetSha1Hash) == ""
+
+proc makeVmTaggedRepo(base, pkgName: string) =
+  ## A repo in `base / "work"` whose tag v0.1.0 has a nimble file only the VM
+  ## parser reads (its `requires` is in a `when`). The checkout is a later,
+  ## plain one, so only the tag needs the VM.
+  makeTaggedRepo(base / "remote", pkgName, @[
+    ("v0.1.0", nimbleContent("0.1.0") & "when true:\n  requires \"dep >= 0.1.0\"\n"),
+  ])
+  writeFile(base / "remote" / (pkgName & ".nimble"), nimbleContent("0.2.0"))
+  runGit(base / "remote", "commit -am untagged")
+  cloneLocalRepo(base / "remote", base / "work")
+
+proc nimblecacheEntries(): seq[string] =
+  ## What the nimble dir keeps of the NimScript made from nimble files.
+  let options = initOptions()
+  let dir = expandTilde(options.config.nimbleDir).absolutePath() / "nimblecache"
+  toSeq(walkDir(dir, relative = true)).mapIt(it.path).sorted
+
+suite "Tags read with the VM parser":
+  test "a tag whose nimble file only the VM parser reads is discovered":
+    let base = createTempDir("nimble_vm_tag_", "")
+    defer: removeDir(base)
+    makeVmTaggedRepo(base, "vmlib")
+    let versions = discoverVersions(base / "work", "vmlib >= 0.1.0", base / "cache")
+    let tagged = versions.filterIt(it.version == newVersion("0.1.0"))
+    check tagged.len == 1
+    if tagged.len == 1:
+      check tagged[0].name == "vmlib"
+      check tagged[0].requires.anyIt(it.name == "dep" and
+        it.ver.kind == verEqLater and it.ver.ver == newVersion("0.1.0"))
+
+  test "a tag whose nimble file only the VM parser reads is read when it is tried":
+    # PubGrub lists it unread, like any other tag, and reads it only if its
+    # search tries that version.
+    let base = createTempDir("nimble_vm_tag_", "")
+    defer: removeDir(base)
+    makeVmTaggedRepo(base, "vmlazy")
+    var options = initOptions()
+    options.nimBin = some options.makeNimBin("nim")
+    options.pkgCachePath = base / "cache"
+    let listed = waitFor listPackageMinimalVersionsFromRepo(base / "work",
+      parseRequires("vmlazy >= 0.1.0"), DownloadMethod.git, options, nimBin = nimBin)
+    check listed.unread.mapIt($it.version) == @["0.1.0"]
+    let read = waitFor readUnreadVersions(listed.unread, options, nimBin)
+    check read.len == 1 and read[0].isSome
+    if read.len == 1 and read[0].isSome:
+      check read[0].get.requires.anyIt(it.name == "dep" and
+        it.ver.kind == verEqLater and it.ver.ver == newVersion("0.1.0"))
+
+  test "reading a tag with the VM parser leaves the temp dir and the nimble dir as they were":
+    let base = createTempDir("nimble_vm_tag_", "")
+    defer: removeDir(base)
+    makeVmTaggedRepo(base, "vmtemp")
+    # A file already where nimble used to write the tag's nimble file to.
+    let tmp = base / "tmp"
+    let existing = tmp / "vmtemp_v0.1.0.nimble"
+    createDir(tmp)
+    writeFile(existing, "kept")
+    let cached = nimblecacheEntries()
+    var versions: seq[PackageMinimalInfo]
+    withTempDir(tmp):
+      versions = discoverVersions(base / "work", "vmtemp >= 0.1.0", base / "cache")
+    check newVersion("0.1.0") in versions.mapIt(it.version)
+    check fileExists(existing) and readFile(existing) == "kept"
+    check nimblecacheEntries() == cached

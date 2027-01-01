@@ -214,13 +214,14 @@ when defined(windows):
   requires "puppy 1.5.4"
 ```
 
-### Declarative Parser (Experimental)
+### Declarative Parser
 
-Starting in `nimble 0.18.0`, the declarative parser can be used.  
-It can be activated using the flag `--parser:declarative` and will become the default parser in the future.  
+Nimble reads `.nimble` files with a declarative parser, which reads the package's fields and `requires` without running any code.
+This makes dependencies deterministic, so `nimble` can build a reliable cache, and it's faster, as there is no need to spin up the Nim VM for every dependency.
 
-The main advantage of the declarative parser is deterministic dependencies, allowing `nimble` to build a reliable cache.  
-Another benefit is improved speed, as there is no need to spin up the Nim VM for every dependency.
+When a `.nimble` file uses code the declarative parser doesn't read, such as `requires` inside a `when` block, `nimble` evaluates it with NimScript instead.
+This also happens while resolving dependencies, for the versions of a package the resolver reads.
+To keep a package readable without NimScript, use literal fields, and `feature` blocks (below) for conditional dependencies.
 
 ---
 

@@ -41,6 +41,9 @@ proc initSha1Hash*(value: string): Sha1Hash =
 
 proc initFromJson*(dst: var Sha1Hash, jsonNode: JsonNode,
                    jsonPath: var string) =
+  if jsonNode.isNil: # The key is missing.
+    dst = notSetSha1Hash
+    return
   case jsonNode.kind
   of JNull: dst = notSetSha1Hash
   of JObject: dst = initSha1Hash(jsonNode["hashValue"].str)

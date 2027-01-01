@@ -1,5 +1,6 @@
 {.used.}
-import std/[unittest, os, tempfiles, tables]
+import std/[unittest, os, tempfiles, tables, sequtils]
+import testscommon
 import nimblepkg/downloadnim
 import zippy/ziparchives
 when not defined(windows):
@@ -15,6 +16,21 @@ suite "Compiler archive extraction":
     writeFile(archive, createZipArchive({"package/bin/hello": "archive-ok"}.toTable))
     extract(archive, destination)
     check readFile(destination / "bin" / "hello") == "archive-ok"
+
+  test "extraction leaves the temp dir as it was":
+    # Nothing is left behind, and a directory already where nimble used to
+    # extract to is left alone.
+    let workDir = createTempDir("nimble temp ", "")
+    defer: removeDir(workDir)
+    let archive = workDir / "compiler.zip"
+    writeFile(archive, createZipArchive({"package/bin/hello": "archive-ok"}.toTable))
+    let tmp = workDir / "tmp"
+    createDir(tmp / "choosenim-extraction")
+    writeFile(tmp / "choosenim-extraction" / "kept", "")
+    withTempDir(tmp):
+      extract(archive, workDir / "extracted")
+    check readFile(workDir / "extracted" / "bin" / "hello") == "archive-ok"
+    check toSeq(walkDirRec(tmp, relative = true)) == @["choosenim-extraction" / "kept"]
 
   when not defined(windows):
     test "tar formats preserve executable permissions and symbolic links":

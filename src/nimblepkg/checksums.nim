@@ -18,6 +18,16 @@ Downloaded package checksum does not correspond to that in the lock file:
   Expected checksum: {expectedChecksum}
 """)
 
+proc warnIfNotLocked*(pkg: string, checksum, locked: Sha1Hash) =
+  ## Warns when a package's checksum isn't the one in the lock file. `pkg`
+  ## names the copy, as in "foo 1.0.0 from <url>" or "foo 1.0.0 in <dir>".
+  if locked == notSetSha1Hash or checksum == locked:
+    return
+  displayWarning(&"{pkg} doesn't match the checksum in the lock file " &
+    &"(it is {checksum}, the lock file has {locked}). This will become an " &
+    "error in a future version. If the lock file is out of date, run " &
+    "`nimble lock` to update it.", HighPriority)
+
 proc updateSha1Checksum(checksum: var Sha1State, fileName, filePath: string) =
   if not filePath.fileExists:
     # In some cases a file name returned by `git ls-files` or `hg manifest`

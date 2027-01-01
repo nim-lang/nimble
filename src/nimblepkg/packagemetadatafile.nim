@@ -1,7 +1,7 @@
 # Copyright (C) the Nimble contributors. All rights reserved.
 # BSD License. Look at license.txt for more info.
 
-import os, strformat, sets, sequtils
+import os, strformat, sets, sequtils, std/options
 import common, version, packageinfotypes, cli, tools, sha1hashes, options
 import compat/json
 
@@ -52,6 +52,8 @@ proc saveMetaData*(metaData: PackageMetaData, dirName: string,
   let json = %{
     $pmdjkVersion: %packageMetaDataFileVersion,
     $pmdjkMetaData: %metaDataWithChangedPaths}
+  if metaData.tagsFetched.isNone:
+    json[$pmdjkMetaData].delete("tagsFetched")
   writeFile(dirName / packageMetaDataFileName, json.pretty)
 
 proc loadMetaData*(dirName: string, raiseIfNotFound: bool, options: Options): PackageMetaData =

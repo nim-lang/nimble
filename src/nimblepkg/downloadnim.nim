@@ -1,4 +1,4 @@
-import std/[strutils, terminal, times, uri, sequtils, options, jsonutils, sets]
+import std/[strutils, terminal, times, uri, sequtils, options, jsonutils, sets, tempfiles]
 import compat/[json, osproc, os]
 
 import chronos
@@ -9,7 +9,8 @@ import zippy/ziparchives as zippy_zips
 # Not `checksums/sha2`: it doesn't build with Nim 1.6.
 from bearssl/hash import Sha256Context, sha256Init, sha256Update, sha256Out
 
-import common, options, packageinfo, packageinfotypes, nimenv, download, packagemetadatafile
+import common, options, packageinfo, packageinfotypes, nimenv, download, packagemetadatafile,
+  tools
 
 when defined(curl):
   import math
@@ -912,8 +913,15 @@ proc extract*(path: string, extractDir: string) =
       # else: `tar` is available (bsdtar/libarchive on macOS, GNU tar with xz on
       # Linux can both read .xz directly), so fall through to the case below.
 
-  let tempDir = getTempDir() / "choosenim-extraction"
-  removeDir(tempDir)
+  # Extracted in a directory of its own, removed once copied. The archive goes
+  # in a subdirectory: zippy wants a destination that doesn't exist yet.
+  let workDir = createTempDir("nim_extraction_", "", getNimbleTempDir())
+  defer:
+    try:
+      removeDir(workDir)
+    except CatchableError:
+      discard # Anything left goes with nimble's temp dir.
+  let tempDir = workDir / "archive"
 
   try:
     case path.splitFile.ext

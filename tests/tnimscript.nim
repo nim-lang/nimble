@@ -11,19 +11,6 @@ from nimblepkg/common import cd
 import nimblepkg/[declarativeparser, options, packageinfotypes, packageparser,
   version]
 
-template withEnv(vars: openArray[(string, string)], body: untyped) =
-  ## Runs `body` with the environment variables `vars` set, then puts them back.
-  var previous: seq[(string, string, bool)]
-  for (name, value) in vars:
-    previous.add (name, getEnv(name), existsEnv(name))
-    putEnv(name, value)
-  try:
-    body
-  finally:
-    for (name, value, existed) in previous:
-      if existed: putEnv(name, value)
-      else: delEnv(name)
-
 suite "nimscript":
   test "collects feature blocks as VM metadata and through fallback":
     let testDir = "test_vm_features"

@@ -189,3 +189,63 @@ suite "Package sources":
     check exitCode == QuitSuccess
     check "The repository of handy has the package goodlib, so it is installed as goodlib. " &
           "This will become an error in future versions." in output
+
+  proc listedAs(name, url: string) =
+    ## Points the package list's `name` at `url`.
+    let file = nimbleDir / "packages_official.json"
+    let list = parseFile(file)
+    for entry in list.elems:
+      if entry["name"].getStr == name:
+        entry["url"] = %url
+    writeFile(file, $list)
+
+  proc installedFrom(url: string): seq[string] =
+    ## The installed packages that came from `url`.
+    for dir in walkDirs(nimbleDir / "pkgs2" / "*"):
+      let meta = dir / "nimblemeta.json"
+      if fileExists(meta) and parseFile(meta)["metaData"]["url"].getStr == url:
+        result.add dir.extractFilename
+
+  const otherPackage = "The package list has handy at " & other &
+    ", but that repository has the package goodlib. To use it, require it by its URL: " &
+    "requires \"" & other & "\""
+
+  test "a listed name whose repository has another package is not installed":
+    setUp("")
+    let (output, exitCode) = nimble(project("app", ["handy >= 1.0.0"]), "install")
+    check exitCode != QuitSuccess
+    check otherPackage in output
+    check installedFrom(other).len == 0
+
+  test "a dependency's requirement for a listed name whose repository has another package":
+    # The root needs the listed goodlib too: none of the other repository's
+    # versions may stand in for it.
+    setUp("handy >= 1.0.0")
+    let (output, exitCode) = nimble(project("app", ["goodlib >= 1.0.0", "leaf >= 1.0.0"]), "install")
+    check exitCode != QuitSuccess
+    check otherPackage in output
+    check installedFrom(other).len == 0
+
+  test "a version whose nimble file has another package is not installed":
+    # The newest version is handy, the one the solution needs is goodlib.
+    setUp("handy < 1.1.0")
+    let renamed = "https://example.invalid/renamed/handy"
+    repo("renamed/handy", "goodlib", ["1.0.0"])
+    for file in ["goodlib.nimble", "goodlib.nim"]:
+      removeFile(base / "repos" / "renamed" / "handy" / file)
+    repo("renamed/handy", "handy", ["1.1.0"])
+    listedAs("handy", renamed)
+    let (output, exitCode) = nimble(project("app", ["handy >= 1.0.0", "leaf >= 1.0.0"]), "install")
+    check exitCode != QuitSuccess
+    check ("The package list has handy at " & renamed &
+           ", but that repository has the package goodlib.") in output
+    check installedFrom(renamed).len == 0
+
+  test "a renamed package's old name in the package list still resolves":
+    setUp("")
+    let file = nimbleDir / "packages_official.json"
+    let list = parseFile(file)
+    list.add %*{"name": "oldgood", "alias": "goodlib"}
+    writeFile(file, $list)
+    check nimble(project("app", ["oldgood >= 1.0.0"]), "install").exitCode == QuitSuccess
+    check installedFrom(listed).len == 1

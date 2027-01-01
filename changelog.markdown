@@ -2,6 +2,14 @@
 
 # Nimble changelog
 
+## 0.28.1
+
+  - Fixed dependency resolution failing when it needed an older version of a package that another project had already resolved: only the versions read before were considered.
+  - `nimble build` and `nimble run` make debug builds again, as documented. They had been passing `-d:release` since 0.22.0; `nimble install` still makes release builds.
+  - Nimble now warns when a package comes from a different repository than the one in its package list entry, and when a locked package doesn't match the checksum in the lock file. Both will become errors in a future version.
+  - Downloaded Nim archives are checked against their published checksums.
+  - Various other fixes.
+
 ## 0.28.0
 
   - **PubGrub is now the default solver.** The SAT solver is still available with `--solver:sat`.

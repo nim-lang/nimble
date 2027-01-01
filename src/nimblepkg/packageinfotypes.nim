@@ -35,6 +35,10 @@ type
       # Special versions are aliases with which a single package can be
       # referred. For example a package can be versions `0.1.0`, `#head` and
       # `#master` at the same time.
+    tagsFetched*: Option[bool]
+      # Set in a download version discovery lists once all its tags are
+      # fetched: a download clones only the tag it checks out. Never set for
+      # an installed package.
 
   PackageBasicInfo* = tuple
     name: string

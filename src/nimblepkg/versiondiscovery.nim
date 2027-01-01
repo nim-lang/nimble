@@ -1,10 +1,11 @@
 # Copyright (C) the Nimble contributors. All rights reserved.
 # BSD License. Look at license.txt for more info.
 
-import std/[os, tables, options, strutils, sets, strformat, json, jsonutils]
+import std/[os, tables, options, strutils, sets, strformat, json, jsonutils, tempfiles]
 import chronos
 import version, packageinfotypes, download, packageinfo, packageparser, options,
-  sha1hashes, tools, downloadnim, cli, declarativeparser, common
+  sha1hashes, tools, downloadnim, cli, declarativeparser, common,
+  packagemetadatafile
 import compat/[sequtils]
 export declarativeparser
 
@@ -192,12 +193,35 @@ proc cachedVersions(name: string, options: Options): Option[seq[PackageMinimalIn
   except CatchableError:
     none(seq[PackageMinimalInfo])
 
+proc tagsFetched(repoDir: string, options: Options): bool =
+  ## Whether the download has every tag, not just the one it checks out.
+  try:
+    loadMetaData(repoDir, raiseIfNotFound = false, options).tagsFetched.get(false)
+  except CatchableError:
+    false
+
+proc recordTagsFetched(repoDir: string, options: Options) =
+  ## Records in the download's metadata that its tags are fetched. Downloading
+  ## it again writes new metadata, without it.
+  if not fileExists(repoDir / packageMetaDataFileName):
+    return  # Not a download.
+  try:
+    var metaData = loadMetaData(repoDir, raiseIfNotFound = true, options)
+    metaData.tagsFetched = some(true)
+    saveMetaData(metaData, repoDir, changeRoots = false)
+  except CatchableError:
+    discard  # Fetched again next time.
+
 proc cacheIsFresh(cached: seq[PackageMinimalInfo], gitRoot, repoDir: string,
                   downloadMethod: DownloadMethod, options: Options,
                   nimBin: Option[string]): Future[bool] {.async.} =
   {.cast(raises: [CatchableError]).}:
     ## Whether the cached versions are all there is to the clone: one for
     ## every tag it has, and one for its checkout.
+    # A download clones only the tag it checks out, which a cache holding
+    # just some of the versions covers too. Offline, the clone is all there is.
+    if not options.offline and not tagsFetched(repoDir, options):
+      return false
     var fresh = true
     try:
       let localTags = await getTagsListAsync(gitRoot, downloadMethod)
@@ -215,7 +239,7 @@ proc cacheIsFresh(cached: seq[PackageMinimalInfo], gitRoot, repoDir: string,
     except CatchableError:
       return false
 
-proc fetchTags(gitRoot, name: string, downloadMethod: DownloadMethod,
+proc fetchTags(gitRoot, repoDir, name: string, downloadMethod: DownloadMethod,
                options: Options, fetch: bool): Future[Option[OrderedTable[Version, string]]] {.async.} =
   {.cast(raises: [CatchableError]).}:
     ## The clone's tags, by version, after fetching them all when `fetch`
@@ -224,6 +248,7 @@ proc fetchTags(gitRoot, name: string, downloadMethod: DownloadMethod,
     try:
       if fetch and not options.offline:
         await gitFetchTagsAsync(gitRoot, downloadMethod, options)
+        recordTagsFetched(repoDir, options)
       return some((await getTagsListAsync(gitRoot, downloadMethod)).getVersionList())
     except ref NimbleGitError as e:
       options.satResult.gitErrors.add(&"Git error fetching tags for {name} (could be a network issue): {e.msg}")
@@ -281,16 +306,19 @@ proc readTaggedVersion(gitRoot, subdirPath, name: string, ver: Version,
       let minimalInfo = getMinimalInfoFromContent(nimbleContent, name, ver, url = "", options)
       if minimalInfo.isSome:
         return minimalInfo
-      # Fall back to temp file + VM parser for complex nimble files
-      let tempNimbleFile = getTempDir() / &"{name}_{tag}.nimble"
+      # Fall back to the VM parser on a copy of the nimble file, in a directory
+      # of its own. The copy keeps the file's name, as the package name comes
+      # from it.
+      let tempDir = createTempDir("tag_", "", getNimbleTempDir())
       try:
+        let tempNimbleFile = tempDir / nimbleFilePath.extractFilename
         writeFile(tempNimbleFile, nimbleContent)
         let pkgInfo = getPkgInfoFromFile(nimBin, tempNimbleFile, options, useCache=false)
         return some(pkgInfo.getMinimalInfo(options))
       finally:
         try:
-          removeFile(tempNimbleFile)
-        except: discard
+          removeDir(tempDir)
+        except CatchableError: discard
     except CatchableError as e:
       displayInfo(&"Error reading tag {tag} for {name}: {e.msg}", LowPriority)
 
@@ -313,7 +341,7 @@ proc getPackageMinimalVersionsFromRepo*(
         await cacheIsFresh(cached.get, gitRoot, repoDir, downloadMethod, options, nimBin):
       return cached.get
 
-    let tags = await fetchTags(gitRoot, name, downloadMethod, options, fetch = true)
+    let tags = await fetchTags(gitRoot, repoDir, name, downloadMethod, options, fetch = true)
     if tags.isNone:
       return
 
@@ -382,8 +410,11 @@ proc listPackageMinimalVersionsFromRepo*(
     # current as the cache: reading the cache doesn't fetch either. Only
     # some of its versions are cached when it was read this way, and fetching
     # whenever the cache doesn't cover the clone would fetch on every run.
-    let tags = await fetchTags(gitRoot, name, downloadMethod, options,
-                               fetch = cached.isNone)
+    # A new clone is fetched once all the same: it has only the tag it checks
+    # out.
+    let tags = await fetchTags(gitRoot, repoDir, name, downloadMethod, options,
+                               fetch = cached.isNone or
+                                 not tagsFetched(repoDir, options))
     if tags.isNone:
       return
 
@@ -455,6 +486,71 @@ var downloadCache {.threadvar.}: Table[string, Future[seq[PackageMinimalInfo]]]
 
 var cloneLocks {.threadvar.}: Table[string, AsyncLock]
 
+var packageListRefresh {.threadvar.}: Future[bool]
+  ## The package list refresh this run started for a missing package. Other
+  ## packages missing at the same time or later wait for it rather than
+  ## refreshing again.
+
+proc refreshPackageLists(name: string, options: Options): Future[bool] {.async.} =
+  {.cast(raises: [CatchableError]).}:
+    displayInfo(&"{name} is not in the package list, refreshing it", HighPriority)
+    try:
+      for _, list in options.config.packageLists:
+        await fetchList(list, options)
+      return true
+    except CatchableError as e:
+      displayWarning(&"Could not refresh the package list: {e.msg}", HighPriority)
+      return false
+
+proc refreshStalePackageLists(name: string, options: Options): Future[bool] {.async.} =
+  ## Refreshes the package lists, and nothing else, the first time a required
+  ## `name` is not in them, unless they were refreshed in the last
+  ## `packageListMaxAge`: a package registered since the last refresh is
+  ## otherwise "not found". True when they were refreshed in this run, so the
+  ## name is worth looking up again.
+  {.cast(raises: [CatchableError]).}:
+    if packageListRefresh.isNil:
+      # `nimble dump` reads a package list but never downloads one (#1920).
+      if options.offline or options.action.typ == actionDump or
+          not packageListsAreStale(options):
+        return false
+      packageListRefresh = refreshPackageLists(name, options)
+    return await packageListRefresh
+
+proc nimbleFileNames(dir: string): seq[string] =
+  ## The names of the packages `dir`'s nimble files are for.
+  for kind, path in walkDir(dir):
+    if kind in {pcFile, pcLinkToFile}:
+      let (_, name, ext) = splitFile(path)
+      # Skip macOS AppleDouble files like `._name.nimble`, as findNimbleFile does.
+      if ext == ".nimble" and not name.startsWith("._"):
+        result.add name
+
+proc checkListedPackage*(name, url: string, packages: openArray[string],
+                         options: Options) =
+  ## Raises when `name`, required by its name in the package lists, comes
+  ## from `url` as other packages (`packages`, as their nimble files name
+  ## them): it would be installed under another name than the one required.
+  if name.isUrl or name.isNim or packages.len == 0:
+    return
+  var entry = initPackage()
+  let listed =
+    if getPackage(name, options, entry, warnRenamed = false): entry.name
+    else: name
+  for package in packages:
+    if cmpIgnoreStyle(package, listed) == 0 or cmpIgnoreStyle(package, name) == 0:
+      return
+  raise nimbleError(&"The package list has {listed} at {url}, but that repository " &
+    &"has the package {packages[0]}. To use it, require it by its URL: " &
+    &"requires \"{url}\"")
+
+proc checkListedPackageUnchecked(name, url: string, packages: seq[string],
+                                 options: Options) {.tags: [].} =
+  ## `checkListedPackage` for an async proc. The package lists are read by
+  ## then: the download looked the name up in them.
+  {.cast(tags: []).}:
+    checkListedPackage(name, url, packages, options)
+
 proc minimalPackageImpl(pv: PkgTuple, options: Options, nimBin: Option[string],
                         lazy: bool): Future[seq[PackageMinimalInfo]] {.async.} =
   {.cast(raises: [CatchableError]).}:
@@ -477,14 +573,25 @@ proc minimalPackageImpl(pv: PkgTuple, options: Options, nimBin: Option[string],
     if pv.name.isFileURL:
       return @[getPackageFromFileUrl(pv.name, versionDiscoveryOptions, nimBin).getMinimalInfo(versionDiscoveryOptions)]
 
+    var dlInfo: PackageDownloadInfo
+    var notListed: ref PackageNotFoundError
+    try:
+      dlInfo = getPackageDownloadInfoUnchecked(pv, versionDiscoveryOptions)
+    except PackageNotFoundError as e:
+      notListed = e
+    if notListed != nil:
+      if not await refreshStalePackageLists(pv.name, options):
+        raise notListed
+      dlInfo = getPackageDownloadInfoUnchecked(pv, versionDiscoveryOptions)
     # Packages in different subdirectories of one repository share its clone,
     # and a download starts by deleting it: one at a time.
-    let dlInfo = getPackageDownloadInfoUnchecked(pv, versionDiscoveryOptions)
     let clone = cloneLocks.mgetOrPut(dlInfo.downloadDir, newAsyncLock())
     var unread: seq[PackageMinimalInfo]
     await clone.acquire()
     try:
       let (downloadRes, downloadMeth) = await downloadFromDownloadInfoAsync(dlInfo, versionDiscoveryOptions, nimBin)
+      checkListedPackageUnchecked(pv.name, dlInfo.url, nimbleFileNames(downloadRes.dir),
+                                  versionDiscoveryOptions)
       if pv.ver.kind in [verSpecial, verEq]: #if special or equal, we dont retrieve more versions as we only need one.
         let pkgInfo = getPkgInfo(downloadRes.dir, versionDiscoveryOptions, nimBin, pikRequires)
         result = @[pkgInfo.getMinimalInfo(versionDiscoveryOptions)]
@@ -649,7 +756,7 @@ proc getMinimalFromPreferred*(pv: PkgTuple, getMinimalPackage: GetPackageMinimal
       if result.len == 0:
         raise e
 
-proc expandActiveFeatures(pkgMin: var PackageMinimalInfo, versions: Table[string, PackageVersions]) =
+proc expandActiveFeatures*(pkgMin: var PackageMinimalInfo) =
   ## If the package has globally active features, expand them into its requires.
   for featureStr in getGloballyActiveFeatures():
     let parts = featureStr.split(".")
@@ -696,7 +803,7 @@ proc discoverRequirement*(pv: PkgTuple, getMinimalPackage: GetPackageMinimal,
     try:
       var pkgMins = await getMinimalFromPreferred(pv, getMinimalPackage, preferredPackages, options, nimBin)
       for pkgMin in pkgMins.mitems:
-        expandActiveFeatures(pkgMin, result[])
+        expandActiveFeatures(pkgMin)
       result[].addDiscovered(pv, pkgMins)
       if pv.name.isUrl and pkgMins.len > 0:
         result[pv.name] = PackageVersions(pkgName: pv.name, versions: pkgMins)
@@ -736,7 +843,7 @@ proc readUnreadVersions*(versions: seq[PackageMinimalInfo], options: Options,
         cache.mgetOrPut(normalizePackageName(name), @[]).addUnique found.get
         cached = true
         found.get.url = versions[i].url
-        expandActiveFeatures(found.get, initTable[string, PackageVersions]())
+        expandActiveFeatures(found.get)
       result.add found
     if cached:
       writeTaggedVersionsCache(cache, options)
@@ -764,7 +871,7 @@ proc processRequirements*(pv: PkgTuple, visitedParam: HashSet[PkgTuple], getMini
 
       # Expand any globally active features into package requires
       for pkgMin in pkgMins.mitems:
-        expandActiveFeatures(pkgMin, result[])
+        expandActiveFeatures(pkgMin)
 
       # Collect all unique requirements from all package versions.
       # Special versions (like #head) are kept separately even if the same

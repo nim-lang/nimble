@@ -3,12 +3,15 @@
 #
 # Various miscellaneous utility functions reside here.
 import std/options as stdoptions
+import std/tempfiles
 import compat/pegs, strutils, os, uri, sets, json, parseutils, strformat,
        sequtils, macros, times
 
 import compat/osproc
 
 import version, cli, common, packageinfotypes, options, sha1hashes, chronos, chronos/asyncproc
+when defined(windows):
+  import stew/byteutils
 from "$nim" / compiler/nimblecmd import getPathVersionChecksum
 
 proc extractBin(cmd: string): string =
@@ -54,15 +57,49 @@ proc doCmdEx*(cmd: string): ProcessOutput =
   result = execCmdEx(cmd)
   displayDebug("Output", result.output)
 
+when defined(windows):
+  proc execProgramEx(program: string, arguments: seq[string]):
+      Future[CommandExResponse] {.async.} =
+    ## Like chronos' `execCommandEx`, but starts `program` with `arguments`
+    ## itself instead of through `cmd.exe`.
+    let
+      process = await startProcess(program, arguments = arguments,
+                                   stdoutHandle = AsyncProcess.Pipe,
+                                   stderrHandle = AsyncProcess.Pipe)
+      outputReader = process.stdoutStream.read()
+      errorReader = process.stderrStream.read()
+      res =
+        try:
+          await allFutures(outputReader, errorReader)
+          let
+            status = await process.waitForExit(InfiniteDuration)
+            output = await outputReader
+            error = await errorReader
+          CommandExResponse(status: status, stdOutput: string.fromBytes(output),
+                            stdError: string.fromBytes(error))
+        finally:
+          await process.closeWait()
+    return res
+
 proc doCmdExAsync*(cmd: string): Future[ProcessOutput] {.async.} =
+  ## Runs `cmd`, whose arguments are quoted with `quoteShell`.
   let bin = extractBin(cmd)
-  if findExe(bin) == "":
+  let exe = findExe(bin)
+  if exe == "":
     raise nimbleError("'" & bin & "' not in PATH.")
   displayDebug("Executing", cmd)
-  # Chronos uses `cmd /C` on Windows. Its command needs an outer pair of
-  # quotes so cmd preserves a quoted executable path followed by quoted args.
-  let shellCmd = when defined(windows): "\"" & cmd & "\"" else: cmd
-  let res = await execCommandEx(shellCmd)
+  when defined(windows):
+    # Starts the program itself with its arguments, not a command line for
+    # `cmd.exe`.
+    let arguments = os.parseCmdLine(cmd)[1 .. ^1]
+    if exe.toLowerAscii.endsWith(".bat") or exe.toLowerAscii.endsWith(".cmd"):
+      # Windows runs these through `cmd.exe` anyway.
+      for argument in arguments:
+        if argument.contains({'&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'}):
+          raise nimbleError(&"Can't pass {argument} to {exe}")
+    let res = await execProgramEx(exe, arguments)
+  else:
+    let res = await execCommandEx(cmd)
   result = (res.stdOutput, res.status)
   displayDebug("Output", result.output)
 
@@ -246,28 +283,23 @@ proc contains*(j: JsonNode, elem: tuple[key: string, val: JsonNode]): bool =
     if key == elem.key and val == elem.val:
       return true
 
-proc getNimbleTempDir*(): string =
-  ## Returns a path to a temporary directory.
-  ##
-  ## The returned path will be the same for the duration of the process but
-  ## different for different runs of it. You have to make sure to create it
-  ## first. In release builds the directory will be removed when nimble finishes
-  ## its work.
-  result = getTempDir() / "nimble_" & $getCurrentProcessId()
+var nimbleTempDir {.threadvar.}: string
 
-proc getNimbleUserTempDir*(): string =
-  ## Returns a path to a temporary directory.
-  ##
-  ## The returned path will be the same for the duration of the process but
-  ## different for different runs of it. You have to make sure to create it
-  ## first. In release builds the directory will be removed when nimble finishes
-  ## its work.
-  var tmpdir: string
-  if existsEnv("TMPDIR") and existsEnv("USER"):
-    tmpdir = joinPath(getEnv("TMPDIR"), getEnv("USER"))
-  else:
-    tmpdir = getTempDir()
-  return tmpdir
+proc getNimbleTempDir*(): string =
+  ## The directory for this process's temporary files. It is made on first use,
+  ## under a random name, for the current user only, and stays the same for the
+  ## rest of the process. Nimble removes it when it finishes (see
+  ## `existingNimbleTempDir`), unless debugging.
+  if nimbleTempDir.len == 0 or not dirExists(nimbleTempDir):
+    nimbleTempDir = createTempDir("nimble_", "")
+    when not defined(windows):
+      setFilePermissions(nimbleTempDir, {fpUserRead, fpUserWrite, fpUserExec})
+  nimbleTempDir
+
+proc existingNimbleTempDir*(): string =
+  ## The directory `getNimbleTempDir` made, or "" if it made none. Unlike
+  ## `getNimbleTempDir`, it never makes one.
+  nimbleTempDir
 
 proc isEmptyDir*(dir: string): bool =
   toSeq(walkDirRec(dir)).len == 0
@@ -515,3 +547,17 @@ when isMainModule:
          "b12e18db49fc60df117e5d8a289c4c2050a272dd") ==
         ("package", newVersion(""),
          "b12e18db49fc60df117e5d8a289c4c2050a272dd".initSha1Hash)
+
+  suite "getNimbleTempDir":
+    test "is a new directory only the current user can use, kept for the process":
+      # A directory already where nimble used to keep its temp files isn't used.
+      let previous = getTempDir() / ("nimble_" & $getCurrentProcessId())
+      createDir(previous)
+      defer: removeDir(previous)
+      let dir = getNimbleTempDir()
+      defer: removeDir(dir)
+      check dir != previous
+      check dirExists(dir)
+      check getNimbleTempDir() == dir
+      when not defined(windows):
+        check getFilePermissions(dir) == {fpUserRead, fpUserWrite, fpUserExec}

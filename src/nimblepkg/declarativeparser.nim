@@ -11,7 +11,7 @@ import compat/[msgs, sequtils, syntaxes]
 import version, packageinfotypes, packageinfo, options, packageparser, cli,
   packagemetadatafile, common
 import sha1hashes, vcstools, urls
-import std/[tables, strformat, os, options, sets, times]
+import std/[tables, strformat, os, options, sets, tempfiles]
 import tools
 
 type
@@ -840,7 +840,7 @@ proc getPkgInfoMaybeInTempDir(pkgDir: string, options: Options, nimBin: string, 
     return getPkgInfoVm(pkgDir, options, nimBinOpt)
   if not fileHasStateModifyingOps(nimbleFile):
     return getPkgInfoVm(pkgDir, options, nimBinOpt)
-  let tempDir = getNimbleTempDir() / "vmparse_" & $epochTime().int
+  let tempDir = createTempDir("vmparse_", "", getNimbleTempDir())
   try:
     copyDirRec(pkgDir, tempDir)
     result = getPkgInfoVm(tempDir, options, nimBinOpt)
